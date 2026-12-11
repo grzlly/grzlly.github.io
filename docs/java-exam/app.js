@@ -797,6 +797,7 @@
     const mistakeQs = state.mistakes
       .map((id) => DATA.questions.find((q) => q.id === id))
       .filter(Boolean);
+
     btn.disabled = mistakeQs.length === 0;
     list.innerHTML = '';
 
@@ -863,9 +864,7 @@
         </div>
         <div class="study-card-body">
           <ul>${pointsHtml}</ul>
-          <div class="cs-callout">
-            <strong>Отличие от C#:</strong> ${escapeHtml(topic.csDiff)}
-          </div>
+          ${topic.csDiff ? `<div class="cs-callout"><strong>Примечание:</strong> ${escapeHtml(topic.csDiff)}</div>` : ''}
         </div>
       `;
 
