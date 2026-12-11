@@ -98,7 +98,7 @@
         <div class="mode-card">
           <div class="mode-icon">04 / СПРАВОЧНИК</div>
           <h3>Шпаргалка и поиск</h3>
-          <p>Конспект по 7 темам, таблица отличий C# от Java и быстрый поиск по всей базе.</p>
+          <p>Конспект по 7 темам со всеми правилами решения и быстрый поиск по всей базе.</p>
           <button class="btn btn-outline" id="goTopicsBtn">Открыть темы</button>
         </div>
       </div>
@@ -205,7 +205,7 @@
       <div class="section-header">
         <div>
           <h2 class="section-title">Темы к экзамену и шпаргалка</h2>
-          <p class="hint-text">Полный разбор теории, отличия от C# и быстрый поиск по 93 вопросам</p>
+          <p class="hint-text">Полный разбор правил решения по 7 темам Java и быстрый поиск по 93 вопросам</p>
         </div>
       </div>
 
@@ -218,88 +218,6 @@
       </div>
 
       <div id="topicsAccordion" class="topics-study-list"></div>
-
-      <div class="card-block cs-table-card">
-        <h3>Отличия C# и Java на экзамене</h3>
-        <div class="table-scroll">
-          <table class="diff-table">
-            <thead>
-              <tr>
-                <th>Тема</th>
-                <th>Как в C#</th>
-                <th>Как в Java (на экзамене)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Наследование / интерфейсы</td>
-                <td><code>class B : A, I1</code></td>
-                <td><code>class B extends A implements I1</code></td>
-              </tr>
-              <tr>
-                <td>Доступ по умолчанию (класс / член)</td>
-                <td><code>internal</code> / <code>private</code></td>
-                <td><strong>по умолчанию (package-private)</strong> у обоих</td>
-              </tr>
-              <tr>
-                <td>Модификатор <code>protected</code></td>
-                <td>Класс и его потомки</td>
-                <td>Класс, потомки <strong>и весь текущий пакет</strong></td>
-              </tr>
-              <tr>
-                <td>Переопределение методов</td>
-                <td><code>virtual</code> + <code>override</code>, иначе скрытие</td>
-                <td>Методы <strong>виртуальны по умолчанию</strong> (<code>@Override</code>)</td>
-              </tr>
-              <tr>
-                <td>Запрет / ограничение наследования</td>
-                <td><code>sealed</code></td>
-                <td><code>final</code> (а <code>sealed ... permits</code> в Java 17+ требует у потомка <code>final</code>, <code>sealed</code> или <code>non-sealed</code>)</td>
-              </tr>
-              <tr>
-                <td>Вызов конструктора базы / себя</td>
-                <td><code>: base(...)</code>, <code>: this(...)</code></td>
-                <td><code>super(...);</code>, <code>this(...);</code> первой строкой в теле</td>
-              </tr>
-              <tr>
-                <td>Переменное число аргументов</td>
-                <td><code>params int[] m</code></td>
-                <td><code>int ... m</code> (последний параметр)</td>
-              </tr>
-              <tr>
-                <td>Свойства, индексаторы, <code>ref/out</code></td>
-                <td>Есть <code>get/set</code>, <code>this[]</code>, <code>ref/out</code></td>
-                <td><strong>Нет</strong> — только методы <code>getX()</code> / <code>setX()</code></td>
-              </tr>
-              <tr>
-                <td>Инициализация объекта</td>
-                <td><code>new A() { n = 5 }</code></td>
-                <td>Блок инициализации <code>{ n = 5; }</code> в классе</td>
-              </tr>
-              <tr>
-                <td>Приведение типов</td>
-                <td><code>cl as Class2</code></td>
-                <td><code>(Class2) cl</code> и <code>instanceof</code></td>
-              </tr>
-              <tr>
-                <td>Блок <code>catch</code> и повторный выброс</td>
-                <td><code>catch (Exception)</code>, <code>throw;</code></td>
-                <td><code>catch (Exception e)</code> (переменная обязательна!), <code>throw e;</code></td>
-              </tr>
-              <tr>
-                <td>Исключения деления и парсинга</td>
-                <td><code>DivideByZeroException</code>, <code>FormatException</code></td>
-                <td><code>ArithmeticException</code>, <code>NumberFormatException</code></td>
-              </tr>
-              <tr>
-                <td>Доступ к <code>static</code> через объект</td>
-                <td><code>cl.n</code> — ошибка компиляции</td>
-                <td><code>cl.n</code> — компилируется (лучше <code>MyClass.n</code>)</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
     </section>
   </main>
 
