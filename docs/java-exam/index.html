@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Java Репетитор — Подготовка к экзамену</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="brandBtn" role="button" tabindex="0">
+        <span class="brand-icon">JAVA</span>
+        <div>
+          <div class="brand-title">Подготовка к экзамену</div>
+          <div class="brand-sub">ООП и обработка исключений</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Разделы">
+        <button class="nav-tab active" data-view="home">Обзор</button>
+        <button class="nav-tab" data-view="quiz" id="navQuizTab" style="display:none;">Тест</button>
+        <button class="nav-tab" data-view="mistakes">
+          Ошибки <span class="badge" id="mistakesBadge">0</span>
+        </button>
+        <button class="nav-tab" data-view="topics">Темы и шпаргалка</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" id="themeToggle" title="Переключить тему">Тема</button>
+        <button class="icon-btn" id="resetProgressBtn" title="Сбросить прогресс">Сброс</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- VIEW: HOME / DASHBOARD -->
+    <section id="view-home" class="view active">
+      <div class="hero-card">
+        <div class="hero-text">
+          <h1>Подготовка к экзамену по Java</h1>
+          <p>
+            Тренажёр объединяет <strong>55 заданий из Тестов 1–3 и Moodle</strong> и
+            <strong>38 переведённых заданий C# → Java</strong> (всего 93 вопроса, проверенных компилятором Java).
+          </p>
+          <div class="hero-actions">
+            <button class="btn btn-primary btn-lg" id="startExamBtn">
+              Пробный экзамен (30 вопр.)
+            </button>
+            <button class="btn btn-secondary btn-lg" id="startAllTrainingBtn">
+              Все темы (93)
+            </button>
+            <button class="btn btn-outline btn-lg" id="startUnlearnedBtn">
+              Добить неизученные (93)
+            </button>
+          </div>
+        </div>
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="stat-val" id="statSolved">0 / 93</div>
+            <div class="stat-lbl">Освоено вопросов</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-val" id="statAccuracy">—</div>
+            <div class="stat-lbl">Точность ответов</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-val" id="statMistakes">0</div>
+            <div class="stat-lbl">Требуют повтора</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-val" id="statExams">0</div>
+            <div class="stat-lbl">Сдано экзаменов</div>
+          </div>
+        </div>
+      </div>
+
+      <h2 class="section-title">Быстрые режимы</h2>
+      <div class="modes-grid">
+        <div class="mode-card">
+          <div class="mode-icon">01 / ТЕСТЫ КУРСА</div>
+          <h3>Тест 1, 2, 3 и Moodle</h3>
+          <p>Все вопросы из текущих тестов курса: исключения, классы, статика, наследование, sealed.</p>
+          <button class="btn btn-outline" data-start-source="tests">Начать (55 вопр.)</button>
+        </div>
+        <div class="mode-card">
+          <div class="mode-icon">02 / АДАПТАЦИЯ</div>
+          <h3>Экзамен C# → Java</h3>
+          <p>Задания из прошлогоднего теста C#, переведённые под Java с учётом отличий языков.</p>
+          <button class="btn btn-outline" data-start-source="cs_adapted">Начать (38 вопр.)</button>
+        </div>
+        <div class="mode-card">
+          <div class="mode-icon">03 / ПОВТОРЕНИЕ</div>
+          <h3>Работа над ошибками</h3>
+          <p>Вопросы, в которых вы ошиблись. Исчезают из списка после правильного ответа.</p>
+          <button class="btn btn-outline" id="startMistakesQuickBtn">Повторить ошибки</button>
+        </div>
+        <div class="mode-card">
+          <div class="mode-icon">04 / СПРАВОЧНИК</div>
+          <h3>Шпаргалка и поиск</h3>
+          <p>Конспект по 7 темам, таблица отличий C# от Java и быстрый поиск по всей базе.</p>
+          <button class="btn btn-outline" id="goTopicsBtn">Открыть темы</button>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <h2 class="section-title">Темы экзамена</h2>
+        <span class="hint-text">Выберите тему для прицельной тренировки</span>
+      </div>
+      <div class="topics-grid" id="homeTopicsGrid"></div>
+
+      <div id="examHistorySection" style="display:none;">
+        <h2 class="section-title">История пробных экзаменов</h2>
+        <div class="history-list" id="examHistoryList"></div>
+      </div>
+    </section>
+
+    <!-- VIEW: QUIZ / EXAM -->
+    <section id="view-quiz" class="view">
+      <div class="quiz-header">
+        <div class="quiz-meta">
+          <span class="pill pill-mode" id="quizModeBadge">Тренировка</span>
+          <span class="quiz-title-text" id="quizSubtitle">Все темы</span>
+        </div>
+        <div class="quiz-controls-top">
+          <div class="timer-box" id="timerBox" style="display:none;">
+            <span id="timerText">25:00</span>
+          </div>
+          <button class="btn btn-danger-outline btn-sm" id="finishQuizBtn">Завершить</button>
+        </div>
+      </div>
+
+      <div class="question-nav" id="questionNav"></div>
+
+      <div class="question-card" id="questionCard">
+        <div class="q-top-row">
+          <span class="q-number" id="qNumber">Вопрос 1 из 30</span>
+          <div class="q-badges">
+            <span class="pill" id="qTopicBadge">Тема</span>
+            <span class="pill pill-type" id="qTypeBadge">Одиночный выбор</span>
+            <span class="pill pill-source" id="qSourceBadge">Источник</span>
+          </div>
+        </div>
+
+        <div class="q-prompt" id="qPrompt"></div>
+        <div class="code-wrapper" id="qCodeWrapper" style="display:none;">
+          <div class="code-header">
+            <span>Java</span>
+            <button class="copy-btn" id="copyCodeBtn" title="Скопировать код">Копировать</button>
+          </div>
+          <pre class="code-block"><code id="qCode"></code></pre>
+        </div>
+
+        <div class="options-list" id="qOptions"></div>
+
+        <div class="input-answer-box" id="qInputBox" style="display:none;">
+          <input type="text" id="qTextInput" class="text-input" autocomplete="off" spellcheck="false">
+          <div class="input-hint">Нажмите Enter или кнопку ниже для проверки</div>
+        </div>
+
+        <div class="feedback-box" id="qFeedback" style="display:none;"></div>
+
+        <div class="q-footer">
+          <button class="btn btn-ghost" id="prevQuestionBtn">← Назад</button>
+          <div class="q-footer-right">
+            <button class="btn btn-primary" id="checkOrSaveBtn">Проверить ответ</button>
+            <button class="btn btn-secondary" id="nextQuestionBtn">Далее →</button>
+          </div>
+        </div>
+        <div class="hotkey-hint">Клавиши: 1–5 — выбор варианта · Enter — проверить / далее · ← / → — навигация</div>
+      </div>
+    </section>
+
+    <!-- VIEW: RESULTS -->
+    <section id="view-results" class="view">
+      <div class="results-hero" id="resultsHero"></div>
+      <div class="results-breakdown">
+        <h3>Разбор по темам</h3>
+        <div id="resultsTopicBreakdown" class="breakdown-grid"></div>
+      </div>
+      <div class="results-review-header">
+        <h3>Детальный разбор вопросов</h3>
+        <div class="filter-pills">
+          <button class="filter-pill active" data-review-filter="all">Все</button>
+          <button class="filter-pill" data-review-filter="wrong">Только ошибки</button>
+        </div>
+      </div>
+      <div id="resultsReviewList" class="review-list"></div>
+    </section>
+
+    <!-- VIEW: MISTAKES -->
+    <section id="view-mistakes" class="view">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Работа над ошибками</h2>
+          <p class="hint-text">Здесь сохраняются все вопросы, на которые вы ответили неверно.</p>
+        </div>
+        <button class="btn btn-primary" id="practiceMistakesBtn">Решить все ошибки</button>
+      </div>
+      <div id="mistakesList" class="review-list"></div>
+    </section>
+
+    <!-- VIEW: TOPICS / CHEATSHEET -->
+    <section id="view-topics" class="view">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Темы к экзамену и шпаргалка</h2>
+          <p class="hint-text">Полный разбор теории, отличия от C# и быстрый поиск по 93 вопросам</p>
+        </div>
+      </div>
+
+      <div class="card-block search-card">
+        <div class="search-row">
+          <input type="search" id="questionSearchInput" class="text-input search-input" placeholder="Поиск по базе вопросов (например: sealed, super, finally, protected, varargs)...">
+          <span class="hint-text" id="questionSearchCount"></span>
+        </div>
+        <div id="questionSearchResults" class="review-list search-results"></div>
+      </div>
+
+      <div id="topicsAccordion" class="topics-study-list"></div>
+
+      <div class="card-block cs-table-card">
+        <h3>Отличия C# и Java на экзамене</h3>
+        <div class="table-scroll">
+          <table class="diff-table">
+            <thead>
+              <tr>
+                <th>Тема</th>
+                <th>Как в C#</th>
+                <th>Как в Java (на экзамене)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Наследование / интерфейсы</td>
+                <td><code>class B : A, I1</code></td>
+                <td><code>class B extends A implements I1</code></td>
+              </tr>
+              <tr>
+                <td>Доступ по умолчанию (класс / член)</td>
+                <td><code>internal</code> / <code>private</code></td>
+                <td><strong>по умолчанию (package-private)</strong> у обоих</td>
+              </tr>
+              <tr>
+                <td>Модификатор <code>protected</code></td>
+                <td>Класс и его потомки</td>
+                <td>Класс, потомки <strong>и весь текущий пакет</strong></td>
+              </tr>
+              <tr>
+                <td>Переопределение методов</td>
+                <td><code>virtual</code> + <code>override</code>, иначе скрытие</td>
+                <td>Методы <strong>виртуальны по умолчанию</strong> (<code>@Override</code>)</td>
+              </tr>
+              <tr>
+                <td>Запрет / ограничение наследования</td>
+                <td><code>sealed</code></td>
+                <td><code>final</code> (а <code>sealed ... permits</code> в Java 17+ требует у потомка <code>final</code>, <code>sealed</code> или <code>non-sealed</code>)</td>
+              </tr>
+              <tr>
+                <td>Вызов конструктора базы / себя</td>
+                <td><code>: base(...)</code>, <code>: this(...)</code></td>
+                <td><code>super(...);</code>, <code>this(...);</code> первой строкой в теле</td>
+              </tr>
+              <tr>
+                <td>Переменное число аргументов</td>
+                <td><code>params int[] m</code></td>
+                <td><code>int ... m</code> (последний параметр)</td>
+              </tr>
+              <tr>
+                <td>Свойства, индексаторы, <code>ref/out</code></td>
+                <td>Есть <code>get/set</code>, <code>this[]</code>, <code>ref/out</code></td>
+                <td><strong>Нет</strong> — только методы <code>getX()</code> / <code>setX()</code></td>
+              </tr>
+              <tr>
+                <td>Инициализация объекта</td>
+                <td><code>new A() { n = 5 }</code></td>
+                <td>Блок инициализации <code>{ n = 5; }</code> в классе</td>
+              </tr>
+              <tr>
+                <td>Приведение типов</td>
+                <td><code>cl as Class2</code></td>
+                <td><code>(Class2) cl</code> и <code>instanceof</code></td>
+              </tr>
+              <tr>
+                <td>Блок <code>catch</code> и повторный выброс</td>
+                <td><code>catch (Exception)</code>, <code>throw;</code></td>
+                <td><code>catch (Exception e)</code> (переменная обязательна!), <code>throw e;</code></td>
+              </tr>
+              <tr>
+                <td>Исключения деления и парсинга</td>
+                <td><code>DivideByZeroException</code>, <code>FormatException</code></td>
+                <td><code>ArithmeticException</code>, <code>NumberFormatException</code></td>
+              </tr>
+              <tr>
+                <td>Доступ к <code>static</code> через объект</td>
+                <td><code>cl.n</code> — ошибка компиляции</td>
+                <td><code>cl.n</code> — компилируется (лучше <code>MyClass.n</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="data-part1.js"></script>
+  <script src="data-part2.js"></script>
+  <script src="data-part3.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
