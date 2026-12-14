@@ -1159,6 +1159,23 @@ body {
   font-size: 13.5px;
 }
 
+.cheat-table-box {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.cheat-table {
+  font-size: 12.5px;
+}
+
+.cheat-table td,
+.cheat-table th {
+  padding: 8px 10px;
+}
+
 .guides-details {
   margin-top: 14px;
   border: 1px solid var(--border);
