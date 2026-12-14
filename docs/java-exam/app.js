@@ -848,7 +848,39 @@
     DATA.topics.forEach((topic, idx) => {
       const card = document.createElement('div');
       card.className = 'study-card';
+      const algoHtml = Array.isArray(topic.quickAlgo) && topic.quickAlgo.length
+        ? `<div class="algo-box">
+            <div class="study-subhead">Как решать тему легко (алгоритм)</div>
+            <ol class="algo-list">${topic.quickAlgo.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+          </div>`
+        : '';
       const pointsHtml = topic.keyPoints.map((p) => `<li>${escapeHtml(p)}</li>`).join('');
+      const guides = Array.isArray(topic.taskGuides) ? topic.taskGuides : [];
+      const guidesHtml = guides.length
+        ? `<details class="guides-details">
+            <summary class="guides-summary">Разбор каждого типа заданий темы (${guides.length})</summary>
+            <div class="table-scroll">
+              <table class="diff-table guides-table">
+                <thead>
+                  <tr>
+                    <th>Что в задании</th>
+                    <th>Как решить</th>
+                    <th>Верный ответ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${guides.map((g) => `
+                    <tr>
+                      <td><strong>${escapeHtml(g.pattern)}</strong></td>
+                      <td>${escapeHtml(g.howTo)}</td>
+                      <td><code>${escapeHtml(g.answer)}</code></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </details>`
+        : '';
       const qCount = DATA.questions.filter((q) => q.topic === topic.id).length;
 
       card.innerHTML = `
@@ -863,7 +895,10 @@
           <button class="btn btn-outline btn-sm topic-train-btn">Тренировать (${qCount})</button>
         </div>
         <div class="study-card-body">
+          ${algoHtml}
+          <div class="study-subhead">Ключевые правила</div>
           <ul>${pointsHtml}</ul>
+          ${guidesHtml}
           ${topic.csDiff ? `<div class="cs-callout"><strong>Примечание:</strong> ${escapeHtml(topic.csDiff)}</div>` : ''}
         </div>
       `;
