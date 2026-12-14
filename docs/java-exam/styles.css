@@ -1132,6 +1132,73 @@ body {
   border-top: 1px dashed var(--border);
 }
 
+.study-subhead {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin: 0 0 8px;
+}
+
+.algo-box {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 5px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.algo-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+}
+
+.guides-details {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+}
+
+.guides-summary {
+  padding: 10px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--text);
+  user-select: none;
+}
+
+.guides-summary:hover {
+  color: var(--accent);
+}
+
+.guides-details[open] .guides-summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.guides-table {
+  font-size: 13px;
+}
+
+.guides-table td {
+  vertical-align: top;
+}
+
+.guides-table td:first-child {
+  width: 30%;
+}
+
+.guides-table td:last-child {
+  width: 28%;
+}
+
 @media (max-width: 780px) {
   .stats-grid {
     grid-template-columns: 1fr 1fr;
