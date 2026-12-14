@@ -850,22 +850,39 @@
       card.className = 'study-card';
       const algoHtml = Array.isArray(topic.quickAlgo) && topic.quickAlgo.length
         ? `<div class="algo-box">
-            <div class="study-subhead">Как решать тему легко (алгоритм)</div>
+            <div class="study-subhead">Универсальный алгоритм: как решать любую задачу по теме</div>
             <ol class="algo-list">${topic.quickAlgo.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+          </div>`
+        : '';
+      const tableHtml = topic.cheatTable && Array.isArray(topic.cheatTable.rows)
+        ? `<div class="cheat-table-box">
+            <div class="study-subhead">${escapeHtml(topic.cheatTable.title)}</div>
+            <div class="table-scroll">
+              <table class="diff-table cheat-table">
+                <thead>
+                  <tr>${topic.cheatTable.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr>
+                </thead>
+                <tbody>
+                  ${topic.cheatTable.rows.map((r) => `
+                    <tr>${r.map((cell, ci) => ci === 0 ? `<td><code>${escapeHtml(cell)}</code></td>` : `<td>${escapeHtml(cell)}</td>`).join('')}</tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
           </div>`
         : '';
       const pointsHtml = topic.keyPoints.map((p) => `<li>${escapeHtml(p)}</li>`).join('');
       const guides = Array.isArray(topic.taskGuides) ? topic.taskGuides : [];
       const guidesHtml = guides.length
         ? `<details class="guides-details">
-            <summary class="guides-summary">Разбор каждого типа заданий темы (${guides.length})</summary>
+            <summary class="guides-summary">Типовые приёмы решения для новых задач (${guides.length})</summary>
             <div class="table-scroll">
               <table class="diff-table guides-table">
                 <thead>
                   <tr>
-                    <th>Что в задании</th>
-                    <th>Как решить</th>
-                    <th>Верный ответ</th>
+                    <th>Тип задачи</th>
+                    <th>Как решить любой вариант</th>
+                    <th>Правило / итог</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -896,7 +913,8 @@
         </div>
         <div class="study-card-body">
           ${algoHtml}
-          <div class="study-subhead">Ключевые правила</div>
+          ${tableHtml}
+          <div class="study-subhead">Полная теория и краевые случаи компилятора</div>
           <ul>${pointsHtml}</ul>
           ${guidesHtml}
           ${topic.csDiff ? `<div class="cs-callout"><strong>Примечание:</strong> ${escapeHtml(topic.csDiff)}</div>` : ''}
