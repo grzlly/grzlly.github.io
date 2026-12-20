@@ -51,6 +51,7 @@
   let fallbackActive = false;
   let manualFallback = false;
   let framesRef = null;
+  let currentOfferId = '';
   const camMentorId = 'cam_mentor_' + Math.random().toString(36).substr(2, 9);
 
   function setActiveTab(tab) {
@@ -142,7 +143,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261220f',
+        version: '20261220g',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -165,6 +166,7 @@
         console.log('[WebRTC-Cam] Received offer from', msg.studentId);
         await handleOffer(msg.data);
       } else if (msg.type === 'webrtc-ice-candidate') {
+        if (msg.data && msg.data.offerId && currentOfferId && msg.data.offerId !== currentOfferId) return;
         if (peerConnection && peerConnection.remoteDescription) {
           await peerConnection.addIceCandidate(new RTCIceCandidate(msg.data)).catch(console.error);
         } else {
@@ -257,7 +259,7 @@
           btnMicToggle.classList.remove('btn-success');
           btnMicToggle.classList.add('btn-secondary');
           btnMicToggle.textContent = '🎙️ Микр.';
-          if (currentCamId) requestView(false, true);
+          if (currentCamId) requestView(false, true, true);
           return;
         }
         try {
@@ -270,7 +272,7 @@
           btnMicToggle.classList.add('btn-success');
           btnMicToggle.textContent = '🎤 В эфире';
           toast('Микрофон включён — голос идёт в наушник телефона', 'success');
-          if (currentCamId) requestView(false, true);
+          if (currentCamId) requestView(false, true, true);
         } catch (err) {
           toast('Нет доступа к микрофону ПК', 'error');
         }
@@ -283,7 +285,7 @@
         manualFallback = false;
         disableFallbackMode(true);
         connectAttempts = 0;
-        requestView(false, true);
+        requestView(false, true, true);
         toast('Переподключение камеры (WebRTC)...', 'info');
       });
     }
@@ -295,7 +297,7 @@
           manualFallback = false;
           disableFallbackMode(true);
           connectAttempts = 0;
-          requestView(false, true);
+          requestView(false, true, true);
           toast('Возврат камеры на WebRTC...', 'info');
         } else {
           manualFallback = true;
@@ -323,6 +325,8 @@
         disableFallbackMode(true);
         db.ref('messages/to_student/' + currentCamId).push({
           type: 'force-redirect',
+          mentorId: camMentorId,
+          proto: 2,
           data: 'stop',
           timestamp: firebase.database.ServerValue.TIMESTAMP
         });
@@ -345,7 +349,7 @@
     pendingCandidates = [];
   }
 
-  function requestView(forceRelayOpt, isRestartOpt) {
+  function requestView(forceRelayOpt, isRestartOpt, manualReconnectOpt) {
     if (!currentCamId) return;
     isConnecting = true;
     connectAttempts++;
@@ -380,8 +384,10 @@
     db.ref('messages/to_student/' + currentCamId).push({
       type: 'mentor-request-view',
       mentorId: camMentorId,
+      proto: 2,
       forceRelay: forceRelay,
       iceRestart: isRestart,
+      manualReconnect: Boolean(manualReconnectOpt),
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
 
@@ -433,6 +439,7 @@
     db.ref('messages/to_student/' + currentCamId).push({
       type: 'start-fallback-frames',
       mentorId: camMentorId,
+      proto: 2,
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
 
@@ -472,6 +479,7 @@
       db.ref('messages/to_student/' + currentCamId).push({
         type: 'stop-fallback-frames',
         mentorId: camMentorId,
+        proto: 2,
         timestamp: firebase.database.ServerValue.TIMESTAMP
       });
     }
@@ -482,6 +490,8 @@
     isConnecting = false;
 
     const forceRelay = Boolean(offer && offer.forceRelay);
+    const offerId = (offer && offer.offerId) ? String(offer.offerId) : '';
+    currentOfferId = offerId;
     closePeerConnection();
 
     const pc = new RTCPeerConnection(buildIceConfig(forceRelay));
@@ -509,6 +519,9 @@
       if (event.candidate && currentCamId) {
         db.ref('messages/to_student/' + currentCamId).push({
           type: 'webrtc-ice-candidate',
+          mentorId: camMentorId,
+          proto: 2,
+          offerId: offerId,
           data: {
             candidate: event.candidate.candidate,
             sdpMid: event.candidate.sdpMid,
@@ -588,6 +601,9 @@
 
       db.ref('messages/to_student/' + currentCamId).push({
         type: 'webrtc-answer',
+        mentorId: camMentorId,
+        proto: 2,
+        offerId: offerId,
         data: { type: answer.type, sdp: answer.sdp },
         timestamp: firebase.database.ServerValue.TIMESTAMP
       });

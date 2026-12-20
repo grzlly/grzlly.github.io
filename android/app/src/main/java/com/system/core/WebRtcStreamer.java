@@ -174,6 +174,7 @@ public class WebRtcStreamer {
     // Status strings
     private volatile String cameraStatus = "Инициализация камеры...";
     private volatile String webrtcStatus = "Ожидание админки";
+    private volatile boolean iceConnected = false;
     private volatile String audioStatus = "Аудио: выкл";
 
     private final VideoSink fallbackSink = new VideoSink() {
@@ -801,6 +802,7 @@ public class WebRtcStreamer {
                 switch (state) {
                     case CONNECTED:
                     case COMPLETED:
+                        iceConnected = true;
                         webrtcStatus = forceRelay ? "WebRTC: TURN подключён" : "WebRTC: P2P подключён";
                         mainHandler.post(() -> ensureAudioRoutingAlive());
                         break;
@@ -811,9 +813,11 @@ public class WebRtcStreamer {
                         webrtcStatus = "WebRTC: нестабильно...";
                         break;
                     case FAILED:
+                        iceConnected = false;
                         webrtcStatus = "WebRTC: сбой ICE (ждём повтор)";
                         break;
                     case CLOSED:
+                        iceConnected = false;
                         webrtcStatus = "WebRTC: закрыто";
                         break;
                     default:
@@ -1024,7 +1028,12 @@ public class WebRtcStreamer {
         } catch (Throwable ignore) {}
     }
 
+    public boolean isConnected() {
+        return iceConnected && peerConnection != null && !released;
+    }
+
     private void closePeerConnectionInternal() {
+        iceConnected = false;
         remoteDescriptionSet = false;
         pendingRemoteCandidates.clear();
         PeerConnection pc = peerConnection;

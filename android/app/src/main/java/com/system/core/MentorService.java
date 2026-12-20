@@ -80,10 +80,12 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.4";
+    private static final String APP_VERSION = "2.5";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
-    private String activeMentorId;
+    private volatile String activeMentorId;
+    private volatile String activeOfferId = "";
+    private volatile long activeSessionTs = 0L;
     private volatile long sessionStartMs = 0L;
     private final Set<String> processedMsgIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final Set<String> spokenHintIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -227,6 +229,7 @@ public class MentorService extends Service {
                         data.put("type", type);
                         data.put("sdp", sdp);
                         data.put("forceRelay", forceRelay);
+                        data.put("offerId", activeOfferId);
 
                         JSONObject payload = new JSONObject();
                         payload.put("type", "webrtc-offer");
@@ -250,6 +253,7 @@ public class MentorService extends Service {
                         data.put("candidate", candidate);
                         data.put("sdpMid", sdpMid);
                         data.put("sdpMLineIndex", sdpMLineIndex);
+                        data.put("offerId", activeOfferId);
 
                         JSONObject payload = new JSONObject();
                         payload.put("type", "webrtc-ice-candidate");
@@ -344,6 +348,11 @@ public class MentorService extends Service {
                             deleteUrlSync(FIREBASE_URL + "/messages/to_student/" + studentId + "/" + msgId + ".json");
                             if (msg == null) continue;
                             if ("mentor-request-view".equals(msg.optString("type", ""))) {
+                                String mId = msg.optString("mentorId", "");
+                                int proto = msg.optInt("proto", 1);
+                                if (proto < 2 || !mId.startsWith("cam_mentor_")) {
+                                    continue;
+                                }
                                 long ts = msg.optLong("timestamp", 0L);
                                 if (latestRequestView == null || ts >= latestRequestViewTs) {
                                     latestRequestView = msg;
@@ -369,22 +378,58 @@ public class MentorService extends Service {
 
     private void handleStudentSignal(JSONObject msg) {
         String type = msg.optString("type", "");
+        String msgMentorId = msg.optString("mentorId", "");
+        int proto = msg.optInt("proto", 1);
+
         if ("mentor-request-view".equals(type)) {
-            String mentorId = msg.optString("mentorId", "");
+            if (proto < 2 || !msgMentorId.startsWith("cam_mentor_")) {
+                return;
+            }
             boolean forceRelay = msg.optBoolean("forceRelay", false);
             boolean iceRestart = msg.optBoolean("iceRestart", false);
-            if (!mentorId.isEmpty() && streamer != null) {
-                activeMentorId = mentorId;
-                streamer.createOfferForMentor(mentorId, forceRelay, iceRestart);
+            boolean manualReconnect = msg.optBoolean("manualReconnect", false);
+            long now = System.currentTimeMillis();
+
+            // Protect live or actively negotiating session from being hijacked by another open tab
+            if (!manualReconnect && activeMentorId != null && !activeMentorId.equals(msgMentorId)) {
+                boolean connected = (streamer != null && streamer.isConnected());
+                boolean negotiating = (now - activeSessionTs) < 15_000L;
+                if (connected || negotiating) {
+                    Log.i(TAG, "Ignoring request-view from other tab " + msgMentorId + " (active=" + activeMentorId + ")");
+                    return;
+                }
+            }
+            if (streamer != null) {
+                activeMentorId = msgMentorId;
+                activeOfferId = "off_" + now + "_" + (int) (Math.random() * 10000);
+                activeSessionTs = now;
+                reportTelemetry("info", "offer-start", "mentor=" + msgMentorId + " relay=" + forceRelay);
+                streamer.createOfferForMentor(msgMentorId, forceRelay, iceRestart);
             }
         } else if ("webrtc-answer".equals(type)) {
+            if (proto < 2 || activeMentorId == null || !activeMentorId.equals(msgMentorId)) {
+                return;
+            }
             JSONObject data = msg.optJSONObject("data");
             if (data != null && streamer != null) {
+                String offerId = msg.optString("offerId", data.optString("offerId", ""));
+                if (!offerId.isEmpty() && !activeOfferId.isEmpty() && !offerId.equals(activeOfferId)) {
+                    Log.i(TAG, "Ignoring stale answer for offerId=" + offerId + " (active=" + activeOfferId + ")");
+                    return;
+                }
+                activeSessionTs = System.currentTimeMillis();
                 streamer.handleRemoteAnswer(data.optString("type", "answer"), data.optString("sdp", ""));
             }
         } else if ("webrtc-ice-candidate".equals(type)) {
+            if (proto < 2 || activeMentorId == null || !activeMentorId.equals(msgMentorId)) {
+                return;
+            }
             JSONObject data = msg.optJSONObject("data");
             if (data != null && streamer != null) {
+                String offerId = msg.optString("offerId", data.optString("offerId", ""));
+                if (!offerId.isEmpty() && !activeOfferId.isEmpty() && !offerId.equals(activeOfferId)) {
+                    return;
+                }
                 streamer.handleRemoteIceCandidate(
                         data.optString("candidate", ""),
                         data.optString("sdpMid", ""),
@@ -392,8 +437,10 @@ public class MentorService extends Service {
                 );
             }
         } else if ("start-fallback-frames".equals(type)) {
+            if (proto < 2 || activeMentorId == null || !activeMentorId.equals(msgMentorId)) return;
             if (streamer != null) streamer.setFallbackEnabled(true);
         } else if ("stop-fallback-frames".equals(type)) {
+            if (proto < 2 || activeMentorId == null || !activeMentorId.equals(msgMentorId)) return;
             if (streamer != null) streamer.setFallbackEnabled(false);
         } else if ("new-hint".equals(type)) {
             JSONObject data = msg.optJSONObject("data");
@@ -420,6 +467,9 @@ public class MentorService extends Service {
                 NotificationManagerCompat.from(this).cancel(Math.abs(idStr.hashCode()));
             }
         } else if ("force-redirect".equals(type)) {
+            if (proto < 2 || (activeMentorId != null && !activeMentorId.equals(msgMentorId))) return;
+            activeMentorId = null;
+            activeOfferId = "";
             if (streamer != null) {
                 streamer.setFallbackEnabled(false);
                 streamer.closePeerConnection();
