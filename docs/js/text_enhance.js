@@ -152,6 +152,10 @@
     return buf;
   }
 
+  function runOrtSerialized(fn) {
+    return window.MentorOrtRun ? window.MentorOrtRun(fn) : fn();
+  }
+
   async function ensureSwinSession() {
     if (swinSession) return swinSession;
     if (swinLoading || swinFailed) return null;
@@ -163,9 +167,9 @@
       const hasWebGpu = ('gpu' in navigator);
       if (hasWebGpu) {
         try {
-          swinSession = await ort.InferenceSession.create(buf, {
+          swinSession = await runOrtSerialized(() => ort.InferenceSession.create(buf, {
             executionProviders: ['webgpu', 'wasm']
-          });
+          }));
           swinProvider = 'GPU WebGPU';
           setStatus('AI ×2 (WebGPU)');
           return swinSession;
@@ -173,7 +177,7 @@
           console.warn('[TextEnhance] WebGPU init fallback to WASM:', gpuErr);
         }
       }
-      swinSession = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'] });
+      swinSession = await runOrtSerialized(() => ort.InferenceSession.create(buf, { executionProviders: ['wasm'] }));
       swinProvider = 'WASM';
       setStatus('AI ×2 (CPU)');
       return swinSession;
@@ -486,11 +490,19 @@
           inputArr[2 * plane + i] = rgba[p + 2] * (1 / 255);
         }
 
-        const tensor = new window.ort.Tensor('float32', inputArr, [1, 3, padH, padW]);
-        const outMap = await sess.run({ [inputName]: tensor });
-        const outTensor = outMap[outputName];
-        const outData = outTensor.data;
-        const outDims = outTensor.dims;
+        const { outData, outDims } = await runOrtSerialized(async () => {
+          const tensor = new window.ort.Tensor('float32', inputArr, [1, 3, padH, padW]);
+          try {
+            const outMap = await sess.run({ [inputName]: tensor });
+            const outTensor = outMap[outputName];
+            const copied = new Float32Array(outTensor.data);
+            const dims = Array.from(outTensor.dims);
+            if (outTensor && typeof outTensor.dispose === 'function') outTensor.dispose();
+            return { outData: copied, outDims: dims };
+          } finally {
+            if (tensor && typeof tensor.dispose === 'function') tensor.dispose();
+          }
+        });
         const oH = outDims[2];
         const oW = outDims[3];
         const oPlane = oH * oW;

@@ -273,6 +273,13 @@
 
   window.MentorLoadOrt = loadOrtScript;
 
+  let ortQueue = Promise.resolve();
+  window.MentorOrtRun = function (fn) {
+    const next = ortQueue.then(fn, fn);
+    ortQueue = next.then(() => {}, () => {});
+    return next;
+  };
+
   async function fetchModelBuffer(url, label) {
     try {
       if ('caches' in window) {
@@ -322,33 +329,44 @@
     return buf;
   }
 
-  async function createOrtSession(url, label) {
+  async function createOrtSession(url, label, wasmOnly) {
     const ort = await loadOrtScript();
     const buffer = await fetchModelBuffer(url, label);
-    setStatus(`${label}: запуск GPU/WASM...`);
-    const providers = ('gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm'];
-    try {
-      const sess = await ort.InferenceSession.create(buffer, { executionProviders: providers });
-      setStatus(`${label}: готов (${providers[0].toUpperCase()})`);
-      return sess;
-    } catch (e) {
+    setStatus(`${label}: запуск ${wasmOnly ? 'WASM' : 'GPU/WASM'}...`);
+    return await window.MentorOrtRun(async () => {
+      if (!wasmOnly && ('gpu' in navigator)) {
+        try {
+          const sess = await ort.InferenceSession.create(buffer, { executionProviders: ['webgpu', 'wasm'] });
+          setStatus(`${label}: готов (GPU)`);
+          return sess;
+        } catch (e) {}
+      }
       const sess = await ort.InferenceSession.create(buffer, { executionProviders: ['wasm'] });
       setStatus(`${label}: готов (WASM)`);
       return sess;
-    }
+    });
   }
 
   async function runDocOriInference(media) {
     if (!docOriSession) {
-      docOriSession = await createOrtSession(DOC_ORI_URL, 'DocOri 6.5МБ');
+      docOriSession = await createOrtSession(DOC_ORI_URL, 'DocOri 6.5МБ', true);
     }
     const sz = 224;
     aiCanvas.width = sz;
     aiCanvas.height = sz;
-    const side = Math.min(media.w, media.h);
-    const sx = Math.floor((media.w - side) / 2);
-    const sy = Math.floor((media.h - side) / 2);
-    aiCtx.drawImage(media.el, sx, sy, side, side, 0, 0, sz, sz);
+    const preRotDeg = fineAngleDeg;
+    const scale = sz / Math.min(media.w, media.h);
+    const dw = media.w * scale;
+    const dh = media.h * scale;
+    aiCtx.save();
+    aiCtx.fillStyle = '#000';
+    aiCtx.fillRect(0, 0, sz, sz);
+    aiCtx.translate(sz / 2, sz / 2);
+    if (Math.abs(preRotDeg) > 0.5) {
+      aiCtx.rotate((preRotDeg * Math.PI) / 180);
+    }
+    aiCtx.drawImage(media.el, -dw / 2, -dh / 2, dw, dh);
+    aiCtx.restore();
     const data = aiCtx.getImageData(0, 0, sz, sz).data;
     const plane = sz * sz;
     const input = new Float32Array(3 * plane);
@@ -360,10 +378,21 @@
       input[2 * plane + i] = (data[p + 2] / 255 - mean[2]) / std[2];
     }
 
-    const inputName = docOriSession.inputNames[0];
-    const tensor = new window.ort.Tensor('float32', input, [1, 3, sz, sz]);
-    const out = await docOriSession.run({ [inputName]: tensor });
-    const logits = out[docOriSession.outputNames[0]].data;
+    const logits = await window.MentorOrtRun(async () => {
+      if (!docOriSession) throw new Error('session reset');
+      const inputName = docOriSession.inputNames[0];
+      const tensor = new window.ort.Tensor('float32', input, [1, 3, sz, sz]);
+      let out = null;
+      try {
+        out = await docOriSession.run({ [inputName]: tensor });
+        const outTensor = out[docOriSession.outputNames[0]];
+        const arr = [outTensor.data[0], outTensor.data[1], outTensor.data[2], outTensor.data[3]];
+        if (outTensor && typeof outTensor.dispose === 'function') outTensor.dispose();
+        return arr;
+      } finally {
+        if (tensor && typeof tensor.dispose === 'function') tensor.dispose();
+      }
+    });
 
     let maxLogit = -Infinity;
     for (let i = 0; i < 4; i++) if (logits[i] > maxLogit) maxLogit = logits[i];
@@ -408,10 +437,19 @@
       input[2 * plane + i] = data[p + 2] / 255;
     }
 
-    const tensor = new window.ort.Tensor('float32', input, [1, 3, th, tw]);
-    const out = await geoCalibSession.run({ image: tensor });
-    const upField = out.up_field.data;
-    const upConf = out.up_confidence.data;
+    const { upField, upConf } = await window.MentorOrtRun(async () => {
+      const tensor = new window.ort.Tensor('float32', input, [1, 3, th, tw]);
+      try {
+        const out = await geoCalibSession.run({ image: tensor });
+        const uf = new Float32Array(out.up_field.data);
+        const uc = new Float32Array(out.up_confidence.data);
+        if (out.up_field && typeof out.up_field.dispose === 'function') out.up_field.dispose();
+        if (out.up_confidence && typeof out.up_confidence.dispose === 'function') out.up_confidence.dispose();
+        return { upField: uf, upConf: uc };
+      } finally {
+        if (tensor && typeof tensor.dispose === 'function') tensor.dispose();
+      }
+    });
 
     let sumX = 0;
     let sumY = 0;
@@ -461,16 +499,16 @@
               docOriStreak = 1;
             }
             setStatus(`AI ${ori.fixDeg}° (${Math.round(ori.confidence * 100)}%)`);
-            if (docOriStreak >= 2 && baseAngleDeg !== ori.fixDeg) {
+            const needStreak = ori.confidence >= 0.80 ? 1 : 2;
+            if (docOriStreak >= needStreak && baseAngleDeg !== ori.fixDeg) {
               baseAngleDeg = ori.fixDeg;
-              kalmanAngle = 0;
-              fineAngleDeg = 0;
               applyTransform();
             }
           } else if (ori) {
             setStatus(`AI ~${ori.fixDeg}° (${Math.round(ori.confidence * 100)}%)`);
           }
         } catch (e) {
+          docOriSession = null;
           setStatus('DocOri ошибка: ' + (e.message || 'сеть'));
         } finally {
           aiBusy = false;
