@@ -137,10 +137,25 @@
     return d.innerHTML;
   }
 
+  function reportCamTelemetry(level, event, detail) {
+    try {
+      db.ref('messages/ml_logs').push({
+        source: 'mentor-cam',
+        clientId: camMentorId,
+        version: '20261220e',
+        level: level || 'info',
+        event: String(event || 'event').slice(0, 48),
+        detail: String(detail || '').slice(0, 260),
+        ts: Date.now()
+      });
+    } catch (e) {}
+  }
+
   function init() {
     console.log('[Mentor-Cam] Connected to Firebase, camMentorId:', camMentorId);
     camConnectionStatusText.textContent = 'Ожидание камеры...';
 
+    db.ref('messages/to_mentor/' + camMentorId).onDisconnect().remove();
     db.ref('messages/to_mentor/' + camMentorId).on('child_added', async (snapshot) => {
       const msg = snapshot.val();
       snapshot.ref.remove();
@@ -377,6 +392,11 @@
     if (retryTimeout) clearTimeout(retryTimeout);
     disableFallbackMode(false);
     setCamOnlineDot(false);
+    if (currentCamId) {
+      db.ref('messages/frames/' + currentCamId).remove().catch(() => {});
+      db.ref('messages/to_student/' + currentCamId).remove().catch(() => {});
+    }
+    db.ref('messages/to_android').remove().catch(() => {});
     camConnectionStatusText.textContent = 'Отключена';
     if (btnCamDisconnect) btnCamDisconnect.disabled = true;
     if (btnCamReconnect) btnCamReconnect.disabled = true;
@@ -404,7 +424,8 @@
     });
 
     if (framesRef) framesRef.off();
-    framesRef = db.ref('frames/' + currentCamId);
+    reportCamTelemetry('warn', 'cam-fallback-activated', 'cam=' + currentCamId);
+    framesRef = db.ref('messages/frames/' + currentCamId);
     framesRef.on('value', (snap) => {
       const val = snap.val();
       if (!val || !val.img || !fallbackActive) return;
@@ -489,6 +510,7 @@
       if (pc !== peerConnection) return;
       const state = pc.connectionState;
       if (state === 'connected') {
+        reportCamTelemetry('info', 'cam-webrtc-connected', 'cam=' + currentCamId);
         if (retryTimeout) clearTimeout(retryTimeout);
         connectAttempts = 0;
         if (!manualFallback) {
@@ -558,6 +580,7 @@
       });
     } catch (e) {
       console.error('[WebRTC-Cam] handleOffer error:', e);
+      reportCamTelemetry('error', 'cam-offer-failed', e && e.message ? e.message : String(e));
       scheduleRetry(3000);
     }
   }
@@ -676,11 +699,12 @@
 
     const hint = { text: text, timestamp: Date.now(), id: 'camhint-' + Date.now() };
 
-    db.ref('messages/to_student/' + currentCamId).push({
+    const hintRef = db.ref('messages/to_student/' + currentCamId).push({
       type: 'new-hint',
       data: hint,
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
+    setTimeout(() => { hintRef.remove().catch(() => {}); }, 45000);
 
     if (window.MentorSharedUI) window.MentorSharedUI.incrementHintsCount();
 
@@ -696,11 +720,12 @@
     `;
     bubble.querySelector('.hint-delete-btn').addEventListener('click', () => {
       if (currentCamId) {
-        db.ref('messages/to_student/' + currentCamId).push({
+        const delRef = db.ref('messages/to_student/' + currentCamId).push({
           type: 'delete-hint',
           data: hint.id,
           timestamp: firebase.database.ServerValue.TIMESTAMP
         });
+        setTimeout(() => { delRef.remove().catch(() => {}); }, 15000);
       }
       bubble.style.animation = 'fadeOut 0.25s ease forwards';
       setTimeout(() => bubble.remove(), 250);
