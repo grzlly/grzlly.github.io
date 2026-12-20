@@ -595,63 +595,68 @@
       return;
     }
 
-    syncCanvasVisibility(true);
-    ensureGlSize(src.w, src.h);
-    updateAutoLevelsAndMotion(src.el);
+    try {
+      ensureGlSize(src.w, src.h);
+      updateAutoLevelsAndMotion(src.el);
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, texSource);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src.el);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texSource);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src.el);
 
-    const dstIdx = 1 - pingIdx;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fboPing[dstIdx]);
-    gl.viewport(0, 0, glWidth, glHeight);
-    gl.useProgram(progDenoise);
-    gl.uniform1i(gl.getUniformLocation(progDenoise, 'uCurr'), 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, texPing[pingIdx]);
-    gl.uniform1i(gl.getUniformLocation(progDenoise, 'uPrev'), 1);
-    gl.uniform1f(gl.getUniformLocation(progDenoise, 'uHasPrev'), hasPrevFrame ? 1.0 : 0.0);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    pingIdx = dstIdx;
-    hasPrevFrame = true;
+      const dstIdx = 1 - pingIdx;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fboPing[dstIdx]);
+      gl.viewport(0, 0, glWidth, glHeight);
+      gl.useProgram(progDenoise);
+      gl.uniform1i(gl.getUniformLocation(progDenoise, 'uCurr'), 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, texPing[pingIdx]);
+      gl.uniform1i(gl.getUniformLocation(progDenoise, 'uPrev'), 1);
+      gl.uniform1f(gl.getUniformLocation(progDenoise, 'uHasPrev'), hasPrevFrame ? 1.0 : 0.0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      pingIdx = dstIdx;
+      hasPrevFrame = true;
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, glWidth, glHeight);
-    gl.useProgram(progCas);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, texPing[pingIdx]);
-    gl.uniform1i(gl.getUniformLocation(progCas, 'uTex'), 0);
-    gl.uniform2f(gl.getUniformLocation(progCas, 'uTexel'), 1.0 / glWidth, 1.0 / glHeight);
-    gl.uniform1f(gl.getUniformLocation(progCas, 'uBlack'), autoBlack);
-    gl.uniform1f(gl.getUniformLocation(progCas, 'uWhite'), autoWhite);
-    gl.uniform1f(gl.getUniformLocation(progCas, 'uGamma'), autoGamma);
-    gl.uniform1f(gl.getUniformLocation(progCas, 'uSharpness'), 0.85);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, glWidth, glHeight);
+      gl.useProgram(progCas);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texPing[pingIdx]);
+      gl.uniform1i(gl.getUniformLocation(progCas, 'uTex'), 0);
+      gl.uniform2f(gl.getUniformLocation(progCas, 'uTexel'), 1.0 / glWidth, 1.0 / glHeight);
+      gl.uniform1f(gl.getUniformLocation(progCas, 'uBlack'), autoBlack);
+      gl.uniform1f(gl.getUniformLocation(progCas, 'uWhite'), autoWhite);
+      gl.uniform1f(gl.getUniformLocation(progCas, 'uGamma'), autoGamma);
+      gl.uniform1f(gl.getUniformLocation(progCas, 'uSharpness'), 0.85);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    const now = performance.now();
-    if (enhanceMode === 'ai' && !aiWorking && !swinFailed) {
-      const stillEnough = (sceneStillSinceTs > 0 && (now - sceneStillSinceTs) > 260);
-      const needsRefresh = !aiResultValid || ((now - lastAiCompletedTs) > 2200);
-      if (stillEnough && needsRefresh) {
-        runSwin2SrOnCurrentFrame();
+      const now = performance.now();
+      if (enhanceMode === 'ai' && !aiWorking && !swinFailed) {
+        const stillEnough = (sceneStillSinceTs > 0 && (now - sceneStillSinceTs) > 260);
+        const needsRefresh = !aiResultValid || ((now - lastAiCompletedTs) > 2200);
+        if (stillEnough && needsRefresh) {
+          runSwin2SrOnCurrentFrame();
+        }
       }
-    }
 
-    if (enhanceMode === 'ai' && aiResultValid && aiResultSrcW === src.w && aiResultSrcH === src.h) {
-      if (camEnhanceCanvas.width !== aiResultCanvas.width || camEnhanceCanvas.height !== aiResultCanvas.height) {
-        camEnhanceCanvas.width = aiResultCanvas.width;
-        camEnhanceCanvas.height = aiResultCanvas.height;
-        if (window.MentorHorizon) window.MentorHorizon.refresh();
+      if (enhanceMode === 'ai' && aiResultValid && aiResultSrcW === src.w && aiResultSrcH === src.h) {
+        if (camEnhanceCanvas.width !== aiResultCanvas.width || camEnhanceCanvas.height !== aiResultCanvas.height) {
+          camEnhanceCanvas.width = aiResultCanvas.width;
+          camEnhanceCanvas.height = aiResultCanvas.height;
+          if (window.MentorHorizon) window.MentorHorizon.refresh();
+        }
+        dispCtx.drawImage(aiResultCanvas, 0, 0);
+      } else {
+        if (camEnhanceCanvas.width !== glWidth || camEnhanceCanvas.height !== glHeight) {
+          camEnhanceCanvas.width = glWidth;
+          camEnhanceCanvas.height = glHeight;
+          if (window.MentorHorizon) window.MentorHorizon.refresh();
+        }
+        dispCtx.drawImage(glCanvas, 0, 0);
       }
-      dispCtx.drawImage(aiResultCanvas, 0, 0);
-    } else {
-      if (camEnhanceCanvas.width !== glWidth || camEnhanceCanvas.height !== glHeight) {
-        camEnhanceCanvas.width = glWidth;
-        camEnhanceCanvas.height = glHeight;
-        if (window.MentorHorizon) window.MentorHorizon.refresh();
-      }
-      dispCtx.drawImage(glCanvas, 0, 0);
+      syncCanvasVisibility(true);
+    } catch (err) {
+      console.error('[TextEnhance] renderFrame error, falling back to raw video:', err);
+      syncCanvasVisibility(false);
     }
   }
 

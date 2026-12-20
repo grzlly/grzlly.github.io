@@ -1,7 +1,7 @@
 /**
  * MentorLink — USB Camera Tab Client (isolated from PC Screen Share tab)
  * Connects strictly to Android camera devices (students/cam_*), independent PeerConnection,
- * H.265/H.264 preference, two-way Bluetooth audio, live stats, HTTPS fallback, and tab switcher.
+ * VP8/VP9/H264-Baseline preference, two-way Bluetooth audio, live stats, HTTPS fallback, and tab switcher.
  */
 
 (function () {
@@ -143,7 +143,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261220g',
+        version: '20261220h',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -499,9 +499,20 @@
 
     pc.ontrack = (event) => {
       if (pc !== peerConnection) return;
-      const stream = event.streams[0];
+      const stream = (event.streams && event.streams[0]) ? event.streams[0] : null;
       if (stream) {
-        camRemoteVideo.srcObject = stream;
+        if (camRemoteVideo.srcObject !== stream) {
+          camRemoteVideo.srcObject = stream;
+        }
+      } else if (event.track) {
+        let cur = camRemoteVideo.srcObject;
+        if (!cur || !(cur instanceof MediaStream)) {
+          cur = new MediaStream();
+          camRemoteVideo.srcObject = cur;
+        }
+        if (!cur.getTracks().some(t => t.id === event.track.id)) {
+          cur.addTrack(event.track);
+        }
       }
       if (!manualFallback) {
         disableFallbackMode(true);
@@ -572,14 +583,26 @@
         if (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities) {
           const caps = RTCRtpReceiver.getCapabilities('video');
           if (caps && caps.codecs) {
+            const safe = caps.codecs.filter(c => {
+              const m = (c.mimeType || '').toLowerCase();
+              const fmtp = (c.sdpFmtpLine || '').toLowerCase();
+              if (m.includes('h265') || m.includes('hevc')) return false;
+              if (m.includes('h264') && /profile-level-id=64/.test(fmtp)) return false;
+              return true;
+            });
             const preferred = [
-              ...caps.codecs.filter(c => /H265|HEVC/i.test(c.mimeType)),
-              ...caps.codecs.filter(c => /H264/i.test(c.mimeType)),
-              ...caps.codecs.filter(c => !/H265|HEVC|H264/i.test(c.mimeType))
+              ...safe.filter(c => /video\/vp8$/i.test(c.mimeType)),
+              ...safe.filter(c => /video\/vp9$/i.test(c.mimeType)),
+              ...safe.filter(c => /video\/h264$/i.test(c.mimeType)),
+              ...safe.filter(c => !/video\/(vp8|vp9|h264)$/i.test(c.mimeType))
             ];
             pc.getTransceivers().forEach(tr => {
               if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video' && tr.setCodecPreferences) {
-                try { tr.setCodecPreferences(preferred); } catch (ce) {}
+                try {
+                  tr.setCodecPreferences(preferred);
+                } catch (ce) {
+                  console.warn('[WebRTC-Cam] setCodecPreferences fallback:', ce);
+                }
               }
             });
           }
@@ -678,17 +701,31 @@
     stopStatsLoop();
     lastBytesReceived = 0;
     lastStatsTs = 0;
+    let statsTicks = 0;
+    let decodeReported = false;
     statsInterval = setInterval(async () => {
       if (!peerConnection || peerConnection.connectionState !== 'connected' || fallbackActive) return;
+      statsTicks++;
       try {
         const stats = await peerConnection.getStats();
         let fps = null;
         let width = null;
         let height = null;
         let mbps = null;
+        let codecName = '';
+        let framesDecoded = 0;
+        let bytesRx = 0;
+        let decoderImpl = '';
         stats.forEach(report => {
           if (report.type === 'inbound-rtp' && report.kind === 'video') {
             if (typeof report.framesPerSecond === 'number') fps = Math.round(report.framesPerSecond);
+            if (typeof report.framesDecoded === 'number') framesDecoded = report.framesDecoded;
+            if (typeof report.bytesReceived === 'number') bytesRx = report.bytesReceived;
+            if (report.decoderImplementation) decoderImpl = report.decoderImplementation;
+            if (report.codecId) {
+              const cRep = stats.get(report.codecId);
+              if (cRep && cRep.mimeType) codecName = cRep.mimeType.replace(/^video\//i, '');
+            }
             if (report.frameWidth && report.frameHeight) {
               width = report.frameWidth;
               height = report.frameHeight;
@@ -704,7 +741,16 @@
             }
           }
         });
+        if (!decodeReported && statsTicks >= 2) {
+          decodeReported = true;
+          if (framesDecoded === 0 && bytesRx > 50000) {
+            reportCamTelemetry('error', 'cam-decode-zero', `codec=${codecName || '?'} dec=${decoderImpl || '?'} bytes=${bytesRx}`);
+          } else if (framesDecoded > 0) {
+            reportCamTelemetry('info', 'cam-video-ok', `codec=${codecName || '?'} ${width}x${height}@${fps}fps ${mbps}Mbps`);
+          }
+        }
         const parts = [baseRouteLabel];
+        if (codecName) parts.push(codecName);
         if (width && height) parts.push(`${width}×${height}`);
         if (fps !== null) parts.push(`${fps} fps`);
         if (mbps !== null) parts.push(`${mbps} Мбит/с`);
