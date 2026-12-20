@@ -167,10 +167,12 @@ public class MentorService extends Service {
             sessionStartMs = System.currentTimeMillis();
             processedMsgIds.clear();
             spokenHintIds.clear();
-            startStreamer(sourceMode, micEnabled);
+            final String finalSourceMode = sourceMode;
+            final boolean finalMicEnabled = micEnabled;
+            startStreamer(finalSourceMode, finalMicEnabled);
             new Thread(() -> {
                 purgeStaleQueuesSync();
-                reportTelemetry("info", "service-start", "source=" + sourceMode + " mic=" + micEnabled + " tts=" + ttsEnabled);
+                reportTelemetry("info", "service-start", "source=" + finalSourceMode + " mic=" + finalMicEnabled + " tts=" + ttsEnabled);
                 if (isRunning) {
                     startPresenceLoop();
                     startSignalingPollLoop();
