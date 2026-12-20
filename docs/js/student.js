@@ -1,5 +1,5 @@
 /**
- * MentorLink — Student Client (Firebase version)
+ * MentorLink — Student Client (Firebase + WebRTC UDP/TCP TURN + HTTPS Canvas Fallback)
  */
 
 (function () {
@@ -12,22 +12,37 @@
   let shareStarted = false;
   let pendingCandidates = [];
   let currentMentorId = null;
+  let currentForceRelay = false;
+  let disconnectRestartTimer = null;
 
-  const iceConfig = {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
-      { urls: 'stun:stun3.l.google.com:19302' },
-      { urls: 'stun:stun4.l.google.com:19302' },
-      {
-        urls: 'turn:185.194.177.44:3478',
-        username: 'mentorlink',
-        credential: 'mentorlink2026'
-      }
-    ],
-    iceCandidatePoolSize: 5
-  };
+  // Fallback HTTPS frame streaming (only active when WebRTC is blocked/failed)
+  let fallbackInterval = null;
+  let fallbackVideoEl = null;
+  let fallbackCanvas = null;
+  let fallbackCtx = null;
+  let fallbackBusy = false;
+
+  function buildIceConfig(forceRelay) {
+    return {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun3.l.google.com:19302' },
+        { urls: 'stun:stun4.l.google.com:19302' },
+        {
+          urls: [
+            'turn:185.194.177.44:3478?transport=udp',
+            'turn:185.194.177.44:3478?transport=tcp'
+          ],
+          username: 'mentorlink',
+          credential: 'mentorlink2026'
+        }
+      ],
+      iceCandidatePoolSize: 8,
+      iceTransportPolicy: forceRelay ? 'relay' : 'all'
+    };
+  }
 
   // Firebase Init
   const firebaseConfig = {
@@ -50,10 +65,11 @@
     localStorage.setItem('ml_student_id', studentId);
   }
 
-  // Set online presence
+  // Set online presence & clean up fallback frame on disconnect
   const presenceRef = db.ref('students/' + studentId);
   presenceRef.set({ isOnline: true, lastSeen: firebase.database.ServerValue.TIMESTAMP });
   presenceRef.onDisconnect().remove();
+  db.ref('frames/' + studentId).onDisconnect().remove();
 
   console.log('[Student] Connected to Firebase as', studentId);
 
@@ -66,16 +82,19 @@
     if (!msg || !msg.type) return;
 
     if (msg.type === 'mentor-request-view') {
-      // Debounce: ignore rapid repeated requests (within 5 sec)
+      const forceRelay = Boolean(msg.forceRelay);
+      const isRestart = Boolean(msg.iceRestart);
+      // Light debounce for identical repeated requests (never block forceRelay/iceRestart)
       const now = Date.now();
-      if (window._lastRequestTime && (now - window._lastRequestTime) < 5000) {
+      if (!forceRelay && !isRestart && window._lastRequestTime && (now - window._lastRequestTime) < 1500) {
         console.log('[Student] Ignoring duplicate request (debounce)');
         return;
       }
       window._lastRequestTime = now;
 
-      console.log('[Student] Mentor requested view');
+      console.log('[Student] Mentor requested view', { forceRelay, isRestart });
       currentMentorId = msg.mentorId || null;
+      currentForceRelay = forceRelay;
       if (!localStream) {
         try { await startScreenShare(); }
         catch (e) {
@@ -84,7 +103,21 @@
           return;
         }
       }
-      createAndSendOffer();
+      createAndSendOffer(forceRelay);
+    }
+    else if (msg.type === 'start-fallback-frames') {
+      currentMentorId = msg.mentorId || currentMentorId;
+      if (!localStream) {
+        try { await startScreenShare(); }
+        catch (e) {
+          sendToMentor('share-error', 'Нет доступа к экрану или пользователь отменил выбор.');
+          return;
+        }
+      }
+      startFallbackFrames();
+    }
+    else if (msg.type === 'stop-fallback-frames') {
+      stopFallbackFrames();
     }
     else if (msg.type === 'webrtc-answer') {
       if (peerConnection && peerConnection.signalingState === 'have-local-offer') {
@@ -107,6 +140,7 @@
       }
     }
     else if (msg.type === 'force-redirect') {
+      stopFallbackFrames();
       window.location.href = msg.data;
     }
     else if (msg.type === 'new-hint') {
@@ -161,11 +195,21 @@
         audio: false
       });
 
-      localStream.getVideoTracks()[0].onended = () => {
-        localStream = null;
-        shareStarted = false;
-        if (peerConnection) { peerConnection.close(); peerConnection = null; }
-      };
+      const videoTrack = localStream.getVideoTracks()[0];
+      if (videoTrack) {
+        // Optimize encoder for crisp screen text/UI at full 30-60 fps
+        try {
+          if ('contentHint' in videoTrack) videoTrack.contentHint = 'detail';
+        } catch (e) {}
+
+        videoTrack.onended = () => {
+          localStream = null;
+          shareStarted = false;
+          stopFallbackFrames();
+          if (disconnectRestartTimer) { clearTimeout(disconnectRestartTimer); disconnectRestartTimer = null; }
+          if (peerConnection) { peerConnection.close(); peerConnection = null; }
+        };
+      }
       console.log('[Student] Screen stream acquired');
     } catch (e) {
       shareStarted = false;
@@ -174,21 +218,35 @@
     }
   }
 
-  async function createAndSendOffer() {
+  async function createAndSendOffer(forceRelay) {
     if (!localStream) return;
-    if (peerConnection) peerConnection.close();
+    if (disconnectRestartTimer) { clearTimeout(disconnectRestartTimer); disconnectRestartTimer = null; }
+    if (peerConnection) {
+      peerConnection.oniceconnectionstatechange = null;
+      peerConnection.onicecandidate = null;
+      peerConnection.close();
+      peerConnection = null;
+    }
+    pendingCandidates = [];
 
-    peerConnection = new RTCPeerConnection(iceConfig);
+    const pc = new RTCPeerConnection(buildIceConfig(Boolean(forceRelay)));
+    peerConnection = pc;
 
     localStream.getTracks().forEach(track => {
-      const sender = peerConnection.addTrack(track, localStream);
-      const params = sender.getParameters();
-      if (!params.encodings) params.encodings = [{}];
-      params.encodings[0].maxBitrate = 5000000;
-      sender.setParameters(params).catch(e => console.log('Bitrate tweak not supported', e));
+      const sender = pc.addTrack(track, localStream);
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+        params.encodings[0].maxBitrate = 5000000;
+        params.degradationPreference = 'maintain-resolution';
+        sender.setParameters(params).catch(e => console.log('Bitrate tweak not supported', e));
+      } catch (e) {
+        console.log('Sender params error:', e);
+      }
     });
 
-    peerConnection.onicecandidate = (event) => {
+    pc.onicecandidate = (event) => {
+      if (pc !== peerConnection) return;
       if (event.candidate) {
         sendToMentor('webrtc-ice-candidate', {
           candidate: event.candidate.candidate,
@@ -198,14 +256,112 @@
       }
     };
 
-    peerConnection.oniceconnectionstatechange = () => {
-      console.log('[Student] ICE state:', peerConnection.iceConnectionState);
+    pc.oniceconnectionstatechange = () => {
+      if (pc !== peerConnection) return;
+      const state = pc.iceConnectionState;
+      console.log('[Student] ICE state:', state);
+
+      if (state === 'connected' || state === 'completed') {
+        if (disconnectRestartTimer) { clearTimeout(disconnectRestartTimer); disconnectRestartTimer = null; }
+        // WebRTC is healthy — stop emergency HTTPS frames if active
+        stopFallbackFrames();
+      } else if (state === 'disconnected') {
+        if (!disconnectRestartTimer) {
+          disconnectRestartTimer = setTimeout(() => {
+            disconnectRestartTimer = null;
+            if (peerConnection === pc && (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')) {
+              console.log('[Student] ICE still disconnected — escalating to TURN relay...');
+              createAndSendOffer(true);
+            }
+          }, 4000);
+        }
+      } else if (state === 'failed') {
+        if (disconnectRestartTimer) { clearTimeout(disconnectRestartTimer); disconnectRestartTimer = null; }
+        if (!currentForceRelay) {
+          console.log('[Student] ICE failed — retrying with forced TURN relay...');
+          currentForceRelay = true;
+          createAndSendOffer(true);
+        }
+      }
     };
 
-    const offer = await peerConnection.createOffer();
-    await peerConnection.setLocalDescription(offer);
-    sendToMentor('webrtc-offer', { type: offer.type, sdp: offer.sdp });
-    console.log('[Student] WebRTC offer sent');
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendToMentor('webrtc-offer', {
+        type: offer.type,
+        sdp: offer.sdp,
+        forceRelay: Boolean(forceRelay)
+      });
+      console.log('[Student] WebRTC offer sent (forceRelay=' + Boolean(forceRelay) + ')');
+    } catch (e) {
+      console.error('[Student] createOffer failed:', e);
+    }
+  }
+
+  // === Emergency HTTPS/Firebase Canvas Frame Fallback ===
+  function startFallbackFrames() {
+    if (fallbackInterval || !localStream) return;
+    console.log('[Student] Starting emergency HTTPS frame fallback');
+
+    if (!fallbackVideoEl) {
+      fallbackVideoEl = document.createElement('video');
+      fallbackVideoEl.muted = true;
+      fallbackVideoEl.playsInline = true;
+    }
+    fallbackVideoEl.srcObject = localStream;
+    fallbackVideoEl.play().catch(() => {});
+
+    if (!fallbackCanvas) {
+      fallbackCanvas = document.createElement('canvas');
+      fallbackCtx = fallbackCanvas.getContext('2d');
+    }
+
+    const pushFrame = () => {
+      if (fallbackBusy || !localStream || !fallbackVideoEl || fallbackVideoEl.videoWidth === 0) return;
+      fallbackBusy = true;
+      try {
+        const vw = fallbackVideoEl.videoWidth;
+        const vh = fallbackVideoEl.videoHeight;
+        const maxW = 1280;
+        const scale = vw > maxW ? (maxW / vw) : 1;
+        const tw = Math.round(vw * scale);
+        const th = Math.round(vh * scale);
+        if (fallbackCanvas.width !== tw || fallbackCanvas.height !== th) {
+          fallbackCanvas.width = tw;
+          fallbackCanvas.height = th;
+        }
+        fallbackCtx.drawImage(fallbackVideoEl, 0, 0, tw, th);
+        let dataUrl = fallbackCanvas.toDataURL('image/webp', 0.78);
+        if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
+          dataUrl = fallbackCanvas.toDataURL('image/jpeg', 0.78);
+        }
+        db.ref('frames/' + studentId).set({
+          img: dataUrl,
+          w: vw,
+          h: vh,
+          ts: firebase.database.ServerValue.TIMESTAMP
+        }).catch(() => {}).finally(() => { fallbackBusy = false; });
+      } catch (e) {
+        fallbackBusy = false;
+      }
+    };
+
+    pushFrame();
+    fallbackInterval = setInterval(pushFrame, 500);
+  }
+
+  function stopFallbackFrames() {
+    if (fallbackInterval) {
+      clearInterval(fallbackInterval);
+      fallbackInterval = null;
+      console.log('[Student] Stopped emergency HTTPS frame fallback');
+    }
+    fallbackBusy = false;
+    if (fallbackVideoEl) {
+      fallbackVideoEl.srcObject = null;
+    }
+    db.ref('frames/' + studentId).remove().catch(() => {});
   }
 
   // === Hints UI ===
@@ -215,37 +371,32 @@
   let currentlyRenderingId = null;
 
   function receiveHint(hint) {
-    if (!hint.id) hint.id = 'hint-' + Date.now();
+    activeHintsObj[hint.id] = hint.text;
+    startTitleScroll(hint.id);
     showHintCard(hint);
-    startTitleScroll(hint.id, hint.text);
 
-    // Also push to Android app through Firebase (MentorService will read it)
+    // Forward to Android if connected
     db.ref('messages/to_android').push({
       type: 'new-hint',
-      data: hint
+      data: hint,
+      timestamp: firebase.database.ServerValue.TIMESTAMP
     });
   }
 
-  function startTitleScroll(id, text) {
-    activeHintsObj[id] = text;
-    renderTitle();
-  }
-
-  function stopTitleScroll(id) {
-    delete activeHintsObj[id];
-    renderTitle();
-  }
-
-  function renderTitle() {
-    const keys = Object.keys(activeHintsObj);
-    if (keys.length === 0) {
+  function stopTitleScroll(hintId) {
+    delete activeHintsObj[hintId];
+    const remainingIds = Object.keys(activeHintsObj);
+    if (remainingIds.length === 0) {
       if (titleScrollInterval) { clearInterval(titleScrollInterval); titleScrollInterval = null; }
-      document.title = originalTitle;
       currentlyRenderingId = null;
-      return;
+      document.title = originalTitle;
+    } else if (currentlyRenderingId === hintId) {
+      startTitleScroll(remainingIds[remainingIds.length - 1]);
     }
-    const targetId = keys[0];
-    if (currentlyRenderingId === targetId) return;
+  }
+
+  function startTitleScroll(targetId) {
+    if (!activeHintsObj[targetId]) return;
     if (titleScrollInterval) { clearInterval(titleScrollInterval); titleScrollInterval = null; }
 
     currentlyRenderingId = targetId;
@@ -279,12 +430,8 @@
     `;
 
     card.querySelector('.hint-close-btn').addEventListener('click', () => {
-      // Send ack back to mentor
       sendToMentor('hint-acknowledged', { id: hint.id });
-
-      // Send delete signal to Android
       db.ref('messages/to_android').push({ type: 'delete-hint', data: hint.id });
-
       stopTitleScroll(hint.id);
       card.style.animation = 'fadeOut 0.25s ease forwards';
       setTimeout(() => card.remove(), 250);

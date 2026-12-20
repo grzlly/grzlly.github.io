@@ -1,5 +1,5 @@
 /**
- * MentorLink — Mentor Client (Firebase, auto-connect)
+ * MentorLink — Mentor Client (Firebase, auto-connect, UDP/TCP TURN, live stats & HTTPS fallback)
  */
 
 (function () {
@@ -7,6 +7,7 @@
 
   const videoPlaceholder = document.getElementById('videoPlaceholder');
   const remoteVideo = document.getElementById('remoteVideo');
+  const fallbackImage = document.getElementById('fallbackImage');
   const topStatusDot = document.getElementById('topStatusDot');
   const sessionTimer = document.getElementById('sessionTimer');
   const hintsList = document.getElementById('hintsList');
@@ -14,6 +15,8 @@
   const btnSendHint = document.getElementById('btnSendHint');
   const hintCount = document.getElementById('hintCount');
   const btnDisconnect = document.getElementById('btnDisconnect');
+  const btnReconnect = document.getElementById('btnReconnect');
+  const btnFallbackMode = document.getElementById('btnFallbackMode');
   const connectionStatusText = document.getElementById('connectionStatusText');
 
   // Hide student select UI if present
@@ -30,24 +33,37 @@
   let currentStudentId = null;
   let connectAttempts = 0;
   let retryTimeout = null;
+  let statsInterval = null;
+  let lastBytesReceived = 0;
+  let lastStatsTs = 0;
+  let baseRouteLabel = 'Трансляция активна';
   let isConnecting = false;
+  let fallbackActive = false;
+  let manualFallback = false;
+  let framesRef = null;
   const mentorId = 'mentor_' + Math.random().toString(36).substr(2, 9);
 
-  const iceConfig = {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
-      { urls: 'stun:stun3.l.google.com:19302' },
-      { urls: 'stun:stun4.l.google.com:19302' },
-      {
-        urls: 'turn:185.194.177.44:3478',
-        username: 'mentorlink',
-        credential: 'mentorlink2026'
-      }
-    ],
-    iceCandidatePoolSize: 5
-  };
+  function buildIceConfig(forceRelay) {
+    return {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun3.l.google.com:19302' },
+        { urls: 'stun:stun4.l.google.com:19302' },
+        {
+          urls: [
+            'turn:185.194.177.44:3478?transport=udp',
+            'turn:185.194.177.44:3478?transport=tcp'
+          ],
+          username: 'mentorlink',
+          credential: 'mentorlink2026'
+        }
+      ],
+      iceCandidatePoolSize: 8,
+      iceTransportPolicy: forceRelay ? 'relay' : 'all'
+    };
+  }
 
   // Firebase Init
   const firebaseConfig = {
@@ -110,32 +126,28 @@
       const onlineStudents = Object.keys(list).filter(id => list[id].isOnline);
 
       if (onlineStudents.length > 0) {
-        // Cancel any pending disconnect
         if (disconnectGrace) { clearTimeout(disconnectGrace); disconnectGrace = null; }
 
         const studentId = onlineStudents[0];
 
-        // Already connecting or connected — don't interrupt
-        if (currentStudentId === studentId && (isConnecting || 
-            (peerConnection && (peerConnection.connectionState === 'connected' || 
+        if (currentStudentId === studentId && (isConnecting || fallbackActive ||
+            (peerConnection && (peerConnection.connectionState === 'connected' ||
              peerConnection.connectionState === 'connecting')))) {
           return;
         }
 
-        // New student or need fresh connection
         if (currentStudentId !== studentId) {
           connectAttempts = 0;
           isConnecting = false;
+          manualFallback = false;
+          disableFallbackMode(false);
         }
         currentStudentId = studentId;
         if (!isConnecting) requestView();
       } else {
-        // Grace period — wait 3s before declaring student offline
-        // (handles Firebase presence flicker)
         if (!disconnectGrace && currentStudentId) {
           disconnectGrace = setTimeout(() => {
             disconnectGrace = null;
-            // Re-check if student is still offline
             db.ref('students').once('value', (snap) => {
               const l = snap.val() || {};
               const still = Object.keys(l).filter(id => l[id].isOnline);
@@ -153,8 +165,37 @@
     btnSendHint.addEventListener('click', sendHint);
     hintInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendHint(); });
 
+    if (btnReconnect) {
+      btnReconnect.addEventListener('click', () => {
+        if (!currentStudentId) return;
+        manualFallback = false;
+        disableFallbackMode(true);
+        connectAttempts = 0;
+        requestView(false, true);
+        showToast('Переподключение WebRTC (30–60 fps)...', 'info');
+      });
+    }
+
+    if (btnFallbackMode) {
+      btnFallbackMode.addEventListener('click', () => {
+        if (!currentStudentId) return;
+        if (fallbackActive) {
+          manualFallback = false;
+          disableFallbackMode(true);
+          connectAttempts = 0;
+          requestView(false, true);
+          showToast('Возврат на WebRTC 30–60 fps...', 'info');
+        } else {
+          manualFallback = true;
+          enableFallbackMode();
+          showToast('Включён резервный HTTPS-канал', 'info');
+        }
+      });
+    }
+
     btnDisconnect.addEventListener('click', () => {
       if (!currentStudentId) return;
+      disableFallbackMode(true);
       db.ref('messages/to_student/' + currentStudentId).push({
         type: 'force-redirect',
         data: 'https://ya.ru/',
@@ -166,40 +207,73 @@
     });
   }
 
-  function requestView() {
+  function closePeerConnection() {
+    stopStatsLoop();
+    if (peerConnection) {
+      peerConnection.onconnectionstatechange = null;
+      peerConnection.onicecandidate = null;
+      peerConnection.ontrack = null;
+      peerConnection.close();
+      peerConnection = null;
+    }
+    pendingCandidates = [];
+  }
+
+  function requestView(forceRelayOpt, isRestartOpt) {
     if (!currentStudentId) return;
     isConnecting = true;
-
     connectAttempts++;
-    console.log('[Mentor] Requesting view from', currentStudentId, '(attempt ' + connectAttempts + ')');
 
-    if (peerConnection) peerConnection.close();
-    peerConnection = null;
-    pendingCandidates = [];
-    if (remoteVideo.srcObject) remoteVideo.srcObject = null;
-    remoteVideo.style.display = 'none';
-    videoPlaceholder.style.display = 'flex';
-    videoPlaceholder.querySelector('p').textContent = 'Подключение к студенту...';
+    // Escalate to forced TURN (UDP+TCP) from attempt 2 onward
+    const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts >= 2);
+    const isRestart = Boolean(isRestartOpt) || connectAttempts > 1;
+    console.log('[Mentor] Requesting view from', currentStudentId, { attempt: connectAttempts, forceRelay });
+
+    closePeerConnection();
+
+    // Keep last video frame or fallback image visible during reconnect (avoid jarring black flash)
+    const hasVisual = (remoteVideo.style.display === 'block' && remoteVideo.videoWidth > 0) ||
+                      (fallbackImage && fallbackImage.style.display === 'block');
+    if (!hasVisual) {
+      remoteVideo.style.display = 'none';
+      videoPlaceholder.style.display = 'flex';
+      videoPlaceholder.querySelector('p').textContent = forceRelay
+        ? 'Подключение через TURN (UDP/TCP)...'
+        : 'Подключение к студенту...';
+    }
 
     btnDisconnect.disabled = false;
-    topStatusDot.className = 'status-dot offline';
-    connectionStatusText.textContent = 'Подключение... (попытка ' + connectAttempts + ')';
+    if (btnReconnect) btnReconnect.disabled = false;
+    if (btnFallbackMode) btnFallbackMode.disabled = false;
+
+    if (!fallbackActive) {
+      topStatusDot.className = 'status-dot offline';
+      connectionStatusText.textContent = forceRelay
+        ? `TURN-подключение... (попытка ${connectAttempts})`
+        : `Подключение... (попытка ${connectAttempts})`;
+    }
 
     db.ref('messages/to_student/' + currentStudentId).push({
       type: 'mentor-request-view',
       mentorId: mentorId,
+      forceRelay: forceRelay,
+      iceRestart: isRestart,
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
 
-    // Auto-retry if no connection in 8 seconds
-    scheduleRetry(8000);
+    // If WebRTC still fails after 3 attempts (~18s), auto-enable HTTPS fallback while continuing WebRTC retries
+    if (connectAttempts >= 3 && !fallbackActive) {
+      enableFallbackMode();
+    }
+
+    scheduleRetry(fallbackActive ? 20000 : 7000);
   }
 
   function scheduleRetry(ms) {
     if (retryTimeout) clearTimeout(retryTimeout);
     retryTimeout = setTimeout(() => {
-      if (currentStudentId && (!peerConnection || peerConnection.connectionState !== 'connected')) {
-        console.log('[Mentor] Connection timeout, retrying...');
+      if (currentStudentId && !manualFallback && (!peerConnection || peerConnection.connectionState !== 'connected')) {
+        console.log('[Mentor] Connection retry triggered...');
         requestView();
       }
     }, ms);
@@ -208,17 +282,73 @@
   function handleStudentDisconnect() {
     console.log('[Mentor] Student disconnected');
     if (retryTimeout) clearTimeout(retryTimeout);
+    disableFallbackMode(false);
     topStatusDot.className = 'status-dot offline';
     connectionStatusText.textContent = 'Отключён';
     btnDisconnect.disabled = true;
+    if (btnReconnect) btnReconnect.disabled = true;
+    if (btnFallbackMode) btnFallbackMode.disabled = true;
     currentStudentId = null;
     connectAttempts = 0;
     isConnecting = false;
-    if (peerConnection) { peerConnection.close(); peerConnection = null; }
+    manualFallback = false;
+    closePeerConnection();
     if (remoteVideo.srcObject) remoteVideo.srcObject = null;
     remoteVideo.style.display = 'none';
     videoPlaceholder.style.display = 'flex';
     videoPlaceholder.querySelector('p').textContent = 'Студент отключился...';
+  }
+
+  // === Emergency HTTPS/Firebase Frame Fallback ===
+  function enableFallbackMode() {
+    if (!currentStudentId || fallbackActive) return;
+    fallbackActive = true;
+    console.log('[Mentor] Activating emergency HTTPS fallback frames');
+    if (btnFallbackMode) btnFallbackMode.textContent = '▶ WebRTC';
+
+    db.ref('messages/to_student/' + currentStudentId).push({
+      type: 'start-fallback-frames',
+      mentorId: mentorId,
+      timestamp: firebase.database.ServerValue.TIMESTAMP
+    });
+
+    if (framesRef) framesRef.off();
+    framesRef = db.ref('frames/' + currentStudentId);
+    framesRef.on('value', (snap) => {
+      const val = snap.val();
+      if (!val || !val.img || !fallbackActive) return;
+      if (fallbackImage) {
+        fallbackImage.src = val.img;
+        fallbackImage.style.display = 'block';
+      }
+      remoteVideo.style.display = 'none';
+      videoPlaceholder.style.display = 'none';
+      topStatusDot.className = 'status-dot online';
+      if (!timerInterval) startTimer();
+      const res = (val.w && val.h) ? ` • ${val.w}×${val.h}` : '';
+      connectionStatusText.textContent = `🛡 HTTPS-резерв (обход DPI)${res}`;
+    });
+  }
+
+  function disableFallbackMode(notifyStudent) {
+    if (!fallbackActive && !framesRef) return;
+    fallbackActive = false;
+    if (btnFallbackMode) btnFallbackMode.textContent = '🛡 HTTPS-резерв';
+    if (framesRef) {
+      framesRef.off();
+      framesRef = null;
+    }
+    if (fallbackImage) {
+      fallbackImage.style.display = 'none';
+      fallbackImage.removeAttribute('src');
+    }
+    if (notifyStudent && currentStudentId) {
+      db.ref('messages/to_student/' + currentStudentId).push({
+        type: 'stop-fallback-frames',
+        mentorId: mentorId,
+        timestamp: firebase.database.ServerValue.TIMESTAMP
+      });
+    }
   }
 
   // === WebRTC ===
@@ -226,19 +356,28 @@
     if (retryTimeout) clearTimeout(retryTimeout);
     isConnecting = false;
 
-    peerConnection = new RTCPeerConnection(iceConfig);
+    const forceRelay = Boolean(offer && offer.forceRelay);
+    closePeerConnection();
 
-    peerConnection.ontrack = (event) => {
+    const pc = new RTCPeerConnection(buildIceConfig(forceRelay));
+    peerConnection = pc;
+
+    pc.ontrack = (event) => {
+      if (pc !== peerConnection) return;
       console.log('[WebRTC] Remote track received!');
       const stream = event.streams[0];
       remoteVideo.srcObject = stream;
-      remoteVideo.style.display = 'block';
-      videoPlaceholder.style.display = 'none';
-      topStatusDot.className = 'status-dot online';
+      if (!manualFallback) {
+        disableFallbackMode(true);
+        remoteVideo.style.display = 'block';
+        videoPlaceholder.style.display = 'none';
+        topStatusDot.className = 'status-dot online';
+      }
       remoteVideo.play().catch(e => console.error('[WebRTC] Play failed:', e));
     };
 
-    peerConnection.onicecandidate = (event) => {
+    pc.onicecandidate = (event) => {
+      if (pc !== peerConnection) return;
       if (event.candidate && currentStudentId) {
         db.ref('messages/to_student/' + currentStudentId).push({
           type: 'webrtc-ice-candidate',
@@ -252,36 +391,48 @@
       }
     };
 
-    peerConnection.onconnectionstatechange = () => {
-      const state = peerConnection.connectionState;
+    pc.onconnectionstatechange = () => {
+      if (pc !== peerConnection) return;
+      const state = pc.connectionState;
       console.log('[WebRTC] Connection state:', state);
       if (state === 'connected') {
         if (retryTimeout) clearTimeout(retryTimeout);
         connectAttempts = 0;
+        if (!manualFallback) {
+          disableFallbackMode(true);
+          remoteVideo.style.display = 'block';
+          videoPlaceholder.style.display = 'none';
+        }
         topStatusDot.className = 'status-dot online';
         if (!timerInterval) startTimer();
-        // Detect connection type
         detectConnectionType();
+        startStatsLoop();
       } else if (state === 'disconnected') {
-        connectionStatusText.textContent = 'Соединение нестабильно, ожидание...';
-        topStatusDot.className = 'status-dot offline';
-        // Wait 15s — connection often self-recovers
-        scheduleRetry(15000);
+        stopStatsLoop();
+        if (!fallbackActive) {
+          connectionStatusText.textContent = 'Соединение нестабильно, восстановление...';
+          topStatusDot.className = 'status-dot offline';
+        }
+        // Faster recovery (5s instead of 15s)
+        scheduleRetry(5000);
       } else if (state === 'failed') {
-        connectionStatusText.textContent = 'Соединение потеряно, переподключение...';
-        topStatusDot.className = 'status-dot offline';
-        scheduleRetry(3000);
+        stopStatsLoop();
+        if (!fallbackActive) {
+          connectionStatusText.textContent = 'Переподключение через TURN...';
+          topStatusDot.className = 'status-dot offline';
+        }
+        scheduleRetry(2000);
       }
     };
 
     try {
-      await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+      await pc.setRemoteDescription(new RTCSessionDescription({ type: offer.type, sdp: offer.sdp }));
       for (const c of pendingCandidates) {
-        await peerConnection.addIceCandidate(new RTCIceCandidate(c)).catch(console.error);
+        await pc.addIceCandidate(new RTCIceCandidate(c)).catch(console.error);
       }
       pendingCandidates = [];
-      const answer = await peerConnection.createAnswer();
-      await peerConnection.setLocalDescription(answer);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
 
       db.ref('messages/to_student/' + currentStudentId).push({
         type: 'webrtc-answer',
@@ -304,14 +455,12 @@
       let relayServer = '';
       let protocol = '';
 
-      // Find active candidate pair via transport
       stats.forEach(report => {
         if (report.type === 'transport' && report.selectedCandidatePairId) {
           activePairId = report.selectedCandidatePairId;
         }
       });
 
-      // Fallback: find succeeded/in-use candidate pair
       if (!activePairId) {
         stats.forEach(report => {
           if (report.type === 'candidate-pair' && (report.state === 'succeeded' || report.nominated)) {
@@ -347,10 +496,60 @@
         label = '🔗 ' + candidateType;
       }
 
-      connectionStatusText.textContent = 'Трансляция — ' + label;
+      baseRouteLabel = label;
+      if (!fallbackActive) {
+        connectionStatusText.textContent = label;
+      }
       console.log('[WebRTC] Connected via:', candidateType, relayServer, protocol);
     } catch (e) {
-      connectionStatusText.textContent = 'Трансляция активна';
+      baseRouteLabel = 'Трансляция активна';
+      if (!fallbackActive) connectionStatusText.textContent = baseRouteLabel;
+    }
+  }
+
+  function startStatsLoop() {
+    stopStatsLoop();
+    lastBytesReceived = 0;
+    lastStatsTs = 0;
+    statsInterval = setInterval(async () => {
+      if (!peerConnection || peerConnection.connectionState !== 'connected' || fallbackActive) return;
+      try {
+        const stats = await peerConnection.getStats();
+        let fps = null;
+        let width = null;
+        let height = null;
+        let mbps = null;
+        stats.forEach(report => {
+          if (report.type === 'inbound-rtp' && report.kind === 'video') {
+            if (typeof report.framesPerSecond === 'number') fps = Math.round(report.framesPerSecond);
+            if (report.frameWidth && report.frameHeight) {
+              width = report.frameWidth;
+              height = report.frameHeight;
+            }
+            if (typeof report.bytesReceived === 'number' && report.timestamp) {
+              if (lastStatsTs > 0 && report.timestamp > lastStatsTs) {
+                const dt = (report.timestamp - lastStatsTs) / 1000;
+                const dbBytes = Math.max(0, report.bytesReceived - lastBytesReceived);
+                mbps = ((dbBytes * 8) / dt / 1000000).toFixed(1);
+              }
+              lastBytesReceived = report.bytesReceived;
+              lastStatsTs = report.timestamp;
+            }
+          }
+        });
+        const parts = [baseRouteLabel];
+        if (width && height) parts.push(`${width}×${height}`);
+        if (fps !== null) parts.push(`${fps} fps`);
+        if (mbps !== null) parts.push(`${mbps} Мбит/с`);
+        connectionStatusText.textContent = parts.join(' • ');
+      } catch (e) {}
+    }, 2000);
+  }
+
+  function stopStatsLoop() {
+    if (statsInterval) {
+      clearInterval(statsInterval);
+      statsInterval = null;
     }
   }
 

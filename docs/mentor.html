@@ -94,6 +94,20 @@
       border-radius: var(--radius-full);
     }
 
+    #fallbackImage {
+      display: none;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
     @media (max-width: 900px) {
       .mentor-layout {
         grid-template-columns: 1fr;
@@ -131,7 +145,13 @@
         </div>
         <div class="session-timer" id="sessionTimer">00:00:00</div>
       </div>
-      <div class="right">
+      <div class="right topbar-actions">
+        <button class="btn btn-secondary" style="padding:0.4rem 0.85rem; font-size:0.8rem" id="btnReconnect" disabled>
+          🔄 Обновить
+        </button>
+        <button class="btn btn-secondary" style="padding:0.4rem 0.85rem; font-size:0.8rem" id="btnFallbackMode" disabled>
+          🛡 HTTPS-резерв
+        </button>
         <button class="btn btn-danger" style="padding:0.4rem 1rem; font-size:0.8rem" id="btnDisconnect" disabled>
           Завершить текущего
         </button>
@@ -144,6 +164,7 @@
         <p>Ожидание демонстрации экрана студента...</p>
       </div>
       <video id="remoteVideo" autoplay playsinline muted style="display:none"></video>
+      <img id="fallbackImage" alt="Резервный кадр экрана" />
     </div>
 
   <div class="hints-panel">
@@ -165,6 +186,6 @@
 
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
-  <script src="/js/mentor.js?v=20261011"></script>
+  <script src="/js/mentor.js?v=20261220"></script>
 </body>
 </html>
