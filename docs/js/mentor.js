@@ -1,14 +1,17 @@
 /**
- * MentorLink — Mentor Client (Firebase, auto-connect, UDP/TCP TURN, live stats & HTTPS fallback)
+ * MentorLink — Mentor Client (Screen Share Tab ONLY: Firebase, auto-connect, UDP/TCP TURN, live stats & HTTPS fallback)
  */
 
 (function () {
   'use strict';
 
+  window.MentorActiveTab = window.MentorActiveTab || 'screen';
+
   const videoPlaceholder = document.getElementById('videoPlaceholder');
   const remoteVideo = document.getElementById('remoteVideo');
   const fallbackImage = document.getElementById('fallbackImage');
   const topStatusDot = document.getElementById('topStatusDot');
+  const tabDotScreen = document.getElementById('tabDotScreen');
   const sessionTimer = document.getElementById('sessionTimer');
   const hintsList = document.getElementById('hintsList');
   const hintInput = document.getElementById('hintInput');
@@ -17,8 +20,6 @@
   const btnDisconnect = document.getElementById('btnDisconnect');
   const btnReconnect = document.getElementById('btnReconnect');
   const btnFallbackMode = document.getElementById('btnFallbackMode');
-  const btnAudioToggle = document.getElementById('btnAudioToggle');
-  const btnMicToggle = document.getElementById('btnMicToggle');
   const connectionStatusText = document.getElementById('connectionStatusText');
 
   // Hide student select UI if present
@@ -28,8 +29,6 @@
   if (btnViewStudent) btnViewStudent.style.display = 'none';
 
   let peerConnection = null;
-  let mentorMicStream = null;
-  let mentorMicEnabled = false;
   let pendingCandidates = [];
   let sentHintsCount = 0;
   let timerInterval = null;
@@ -46,6 +45,16 @@
   let manualFallback = false;
   let framesRef = null;
   const mentorId = 'mentor_' + Math.random().toString(36).substr(2, 9);
+
+  function setScreenOnlineDot(online) {
+    const cls = online ? 'status-dot online' : 'status-dot offline';
+    if (topStatusDot) topStatusDot.className = cls;
+    if (tabDotScreen) tabDotScreen.className = cls;
+  }
+
+  function isCameraEntry(id, obj) {
+    return id.startsWith('cam_') || (obj && obj.kind === 'camera');
+  }
 
   function buildIceConfig(forceRelay) {
     return {
@@ -85,17 +94,17 @@
   const db = firebase.database();
 
   function init() {
-    console.log('[Mentor] Connected to Firebase, mentor ID:', mentorId);
+    console.log('[Mentor-Screen] Connected to Firebase, mentor ID:', mentorId);
     connectionStatusText.textContent = 'Ожидание студента...';
 
-    // Listen on our PRIVATE inbox
+    // Listen on our PRIVATE inbox (screen share only)
     db.ref('messages/to_mentor/' + mentorId).on('child_added', async (snapshot) => {
       const msg = snapshot.val();
       snapshot.ref.remove();
       if (!msg || !msg.type) return;
 
       if (msg.type === 'webrtc-offer') {
-        console.log('[WebRTC] Received offer from', msg.studentId);
+        console.log('[WebRTC-Screen] Received offer from', msg.studentId);
         await handleOffer(msg.data);
       }
       else if (msg.type === 'webrtc-ice-candidate') {
@@ -107,7 +116,7 @@
       }
       else if (msg.type === 'share-error') {
         connectionStatusText.textContent = 'Ошибка: ' + msg.data;
-        topStatusDot.className = 'status-dot offline';
+        setScreenOnlineDot(false);
         scheduleRetry(3000);
       }
       else if (msg.type === 'hint-acknowledged') {
@@ -124,11 +133,11 @@
       }
     });
 
-    // Watch for students — auto-connect to first one
+    // Watch for PC screen students ONLY (ignore cam_* mobile cameras)
     let disconnectGrace = null;
     db.ref('students').on('value', (snapshot) => {
       const list = snapshot.val() || {};
-      const onlineStudents = Object.keys(list).filter(id => list[id].isOnline);
+      const onlineStudents = Object.keys(list).filter(id => list[id].isOnline && !isCameraEntry(id, list[id]));
 
       if (onlineStudents.length > 0) {
         if (disconnectGrace) { clearTimeout(disconnectGrace); disconnectGrace = null; }
@@ -155,7 +164,7 @@
             disconnectGrace = null;
             db.ref('students').once('value', (snap) => {
               const l = snap.val() || {};
-              const still = Object.keys(l).filter(id => l[id].isOnline);
+              const still = Object.keys(l).filter(id => l[id].isOnline && !isCameraEntry(id, l[id]));
               if (still.length === 0) {
                 handleStudentDisconnect();
                 connectionStatusText.textContent = 'Ожидание студента...';
@@ -169,49 +178,6 @@
 
     btnSendHint.addEventListener('click', sendHint);
     hintInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendHint(); });
-
-    if (btnAudioToggle) {
-      btnAudioToggle.addEventListener('click', () => {
-        remoteVideo.muted = !remoteVideo.muted;
-        btnAudioToggle.classList.toggle('btn-primary', !remoteVideo.muted);
-        btnAudioToggle.classList.toggle('btn-secondary', remoteVideo.muted);
-        btnAudioToggle.textContent = remoteVideo.muted ? '🔇 Звук' : '🔊 Звук';
-        if (!remoteVideo.muted) {
-          remoteVideo.play().catch(() => {});
-        }
-      });
-    }
-
-    if (btnMicToggle) {
-      btnMicToggle.addEventListener('click', async () => {
-        if (mentorMicEnabled) {
-          mentorMicEnabled = false;
-          if (mentorMicStream) {
-            mentorMicStream.getTracks().forEach(t => t.stop());
-            mentorMicStream = null;
-          }
-          btnMicToggle.classList.remove('btn-success');
-          btnMicToggle.classList.add('btn-secondary');
-          btnMicToggle.textContent = '🎙️ Микр.';
-          if (currentStudentId) requestView(false, true);
-          return;
-        }
-        try {
-          mentorMicStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            video: false
-          });
-          mentorMicEnabled = true;
-          btnMicToggle.classList.remove('btn-secondary');
-          btnMicToggle.classList.add('btn-success');
-          btnMicToggle.textContent = '🎤 В эфире';
-          showToast('Микрофон включён — голос идёт в наушник телефона', 'success');
-          if (currentStudentId) requestView(false, true);
-        } catch (err) {
-          showToast('Нет доступа к микрофону ПК', 'error');
-        }
-      });
-    }
 
     if (btnReconnect) {
       btnReconnect.addEventListener('click', () => {
@@ -274,7 +240,7 @@
 
     const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts >= 2);
     const isRestart = Boolean(isRestartOpt) || connectAttempts > 1;
-    console.log('[Mentor] Requesting view from', currentStudentId, { attempt: connectAttempts, forceRelay });
+    console.log('[Mentor-Screen] Requesting view from', currentStudentId, { attempt: connectAttempts, forceRelay });
 
     closePeerConnection();
 
@@ -293,7 +259,7 @@
     if (btnFallbackMode) btnFallbackMode.disabled = false;
 
     if (!fallbackActive) {
-      topStatusDot.className = 'status-dot offline';
+      setScreenOnlineDot(false);
       connectionStatusText.textContent = forceRelay
         ? `TURN-подключение... (попытка ${connectAttempts})`
         : `Подключение... (попытка ${connectAttempts})`;
@@ -318,17 +284,17 @@
     if (retryTimeout) clearTimeout(retryTimeout);
     retryTimeout = setTimeout(() => {
       if (currentStudentId && !manualFallback && (!peerConnection || peerConnection.connectionState !== 'connected')) {
-        console.log('[Mentor] Connection retry triggered...');
+        console.log('[Mentor-Screen] Connection retry triggered...');
         requestView();
       }
     }, ms);
   }
 
   function handleStudentDisconnect() {
-    console.log('[Mentor] Student disconnected');
+    console.log('[Mentor-Screen] Student disconnected');
     if (retryTimeout) clearTimeout(retryTimeout);
     disableFallbackMode(false);
-    topStatusDot.className = 'status-dot offline';
+    setScreenOnlineDot(false);
     connectionStatusText.textContent = 'Отключён';
     btnDisconnect.disabled = true;
     if (btnReconnect) btnReconnect.disabled = true;
@@ -348,7 +314,7 @@
   function enableFallbackMode() {
     if (!currentStudentId || fallbackActive) return;
     fallbackActive = true;
-    console.log('[Mentor] Activating emergency HTTPS fallback frames');
+    console.log('[Mentor-Screen] Activating emergency HTTPS fallback frames');
     if (btnFallbackMode) btnFallbackMode.textContent = '▶ WebRTC';
 
     db.ref('messages/to_student/' + currentStudentId).push({
@@ -368,7 +334,7 @@
       }
       remoteVideo.style.display = 'none';
       videoPlaceholder.style.display = 'none';
-      topStatusDot.className = 'status-dot online';
+      setScreenOnlineDot(true);
       if (!timerInterval) startTimer();
       const res = (val.w && val.h) ? ` • ${val.w}×${val.h}` : '';
       connectionStatusText.textContent = `🛡 HTTPS-резерв (обход DPI)${res}`;
@@ -409,7 +375,7 @@
 
     pc.ontrack = (event) => {
       if (pc !== peerConnection) return;
-      console.log('[WebRTC] Remote track received:', event.track.kind);
+      console.log('[WebRTC-Screen] Remote track received:', event.track.kind);
       const stream = event.streams[0];
       if (stream) {
         remoteVideo.srcObject = stream;
@@ -418,10 +384,9 @@
         disableFallbackMode(true);
         remoteVideo.style.display = 'block';
         videoPlaceholder.style.display = 'none';
-        topStatusDot.className = 'status-dot online';
+        setScreenOnlineDot(true);
       }
-      remoteVideo.play().catch(e => console.error('[WebRTC] Play failed:', e));
-      if (window.MentorHorizon) window.MentorHorizon.refresh();
+      remoteVideo.play().catch(e => console.error('[WebRTC-Screen] Play failed:', e));
     };
 
     pc.onicecandidate = (event) => {
@@ -442,7 +407,7 @@
     pc.onconnectionstatechange = () => {
       if (pc !== peerConnection) return;
       const state = pc.connectionState;
-      console.log('[WebRTC] Connection state:', state);
+      console.log('[WebRTC-Screen] Connection state:', state);
       if (state === 'connected') {
         if (retryTimeout) clearTimeout(retryTimeout);
         connectAttempts = 0;
@@ -451,7 +416,7 @@
           remoteVideo.style.display = 'block';
           videoPlaceholder.style.display = 'none';
         }
-        topStatusDot.className = 'status-dot online';
+        setScreenOnlineDot(true);
         if (!timerInterval) startTimer();
         detectConnectionType();
         startStatsLoop();
@@ -459,14 +424,14 @@
         stopStatsLoop();
         if (!fallbackActive) {
           connectionStatusText.textContent = 'Соединение нестабильно, восстановление...';
-          topStatusDot.className = 'status-dot offline';
+          setScreenOnlineDot(false);
         }
         scheduleRetry(5000);
       } else if (state === 'failed') {
         stopStatsLoop();
         if (!fallbackActive) {
           connectionStatusText.textContent = 'Переподключение через TURN...';
-          topStatusDot.className = 'status-dot offline';
+          setScreenOnlineDot(false);
         }
         scheduleRetry(2000);
       }
@@ -474,33 +439,6 @@
 
     try {
       await pc.setRemoteDescription(new RTCSessionDescription({ type: offer.type, sdp: offer.sdp }));
-
-      // Prefer high-clarity H.265 / H.264 codecs if available
-      try {
-        if (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities) {
-          const caps = RTCRtpReceiver.getCapabilities('video');
-          if (caps && caps.codecs) {
-            const preferred = [
-              ...caps.codecs.filter(c => /H265|HEVC/i.test(c.mimeType)),
-              ...caps.codecs.filter(c => /H264/i.test(c.mimeType)),
-              ...caps.codecs.filter(c => !/H265|HEVC|H264/i.test(c.mimeType))
-            ];
-            pc.getTransceivers().forEach(tr => {
-              if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video' && tr.setCodecPreferences) {
-                try { tr.setCodecPreferences(preferred); } catch (ce) {}
-              }
-            });
-          }
-        }
-      } catch (e) {}
-
-      // Attach mentor's microphone track if enabled (two-way audio to phone BT earbud)
-      if (mentorMicEnabled && mentorMicStream) {
-        mentorMicStream.getAudioTracks().forEach(track => {
-          pc.addTrack(track, mentorMicStream);
-        });
-      }
-
       for (const c of pendingCandidates) {
         await pc.addIceCandidate(new RTCIceCandidate(c)).catch(console.error);
       }
@@ -513,9 +451,9 @@
         data: { type: answer.type, sdp: answer.sdp },
         timestamp: firebase.database.ServerValue.TIMESTAMP
       });
-      console.log('[WebRTC] Answer sent');
+      console.log('[WebRTC-Screen] Answer sent');
     } catch (e) {
-      console.error('[WebRTC] handleOffer error:', e);
+      console.error('[WebRTC-Screen] handleOffer error:', e);
       scheduleRetry(3000);
     }
   }
@@ -574,7 +512,6 @@
       if (!fallbackActive) {
         connectionStatusText.textContent = label;
       }
-      console.log('[WebRTC] Connected via:', candidateType, relayServer, protocol);
     } catch (e) {
       baseRouteLabel = 'Трансляция активна';
       if (!fallbackActive) connectionStatusText.textContent = baseRouteLabel;
@@ -627,8 +564,9 @@
     }
   }
 
-  // === Hints ===
+  // === Hints (Screen Tab only) ===
   function sendHint() {
+    if (window.MentorActiveTab !== 'screen') return;
     if (!currentStudentId) return;
     const text = hintInput.value.trim();
     if (!text) return;
@@ -641,12 +579,12 @@
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
 
-    addHintToList(hint);
+    addHintToList(hint, 'Экран');
     hintInput.value = '';
     hintInput.focus();
   }
 
-  function addHintToList(hint) {
+  function addHintToList(hint, targetTag) {
     sentHintsCount++;
     hintCount.textContent = `${sentHintsCount} отправлено`;
 
@@ -659,16 +597,18 @@
 
     bubble.innerHTML = `
       <div style="padding-right: 20px;">${escapeHtml(hint.text)}</div>
-      <div class="hint-time">${timeStr}</div>
+      <div class="hint-time">${timeStr} · ${escapeHtml(targetTag)}</div>
       <button class="hint-delete-btn" style="position: absolute; top: 4px; right: 4px; background: none; border: none; color: #ff6b6b; cursor: pointer; font-size: 12px; padding: 2px;">✕</button>
     `;
 
     bubble.querySelector('.hint-delete-btn').addEventListener('click', () => {
-      db.ref('messages/to_student/' + currentStudentId).push({
-        type: 'delete-hint',
-        data: hint.id,
-        timestamp: firebase.database.ServerValue.TIMESTAMP
-      });
+      if (currentStudentId) {
+        db.ref('messages/to_student/' + currentStudentId).push({
+          type: 'delete-hint',
+          data: hint.id,
+          timestamp: firebase.database.ServerValue.TIMESTAMP
+        });
+      }
       bubble.style.animation = 'fadeOut 0.25s ease forwards';
       setTimeout(() => bubble.remove(), 250);
     });
@@ -705,6 +645,15 @@
       setTimeout(() => toast.remove(), 300);
     }, 3000);
   }
+
+  window.MentorSharedUI = {
+    incrementHintsCount: () => {
+      sentHintsCount++;
+      hintCount.textContent = `${sentHintsCount} отправлено`;
+    },
+    showToast: showToast,
+    escapeHtml: escapeHtml
+  };
 
   init();
 })();

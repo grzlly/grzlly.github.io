@@ -94,7 +94,78 @@
       border-radius: var(--radius-full);
     }
 
+    /* Mode Tabs */
+    .mode-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+    }
+
+    .mode-tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .mode-tab-btn:hover {
+      color: var(--text-primary);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .mode-tab-btn.active {
+      background: var(--accent-primary);
+      color: #fff;
+      box-shadow: 0 2px 10px rgba(124, 106, 239, 0.35);
+    }
+
+    .mode-tab-btn .status-dot {
+      width: 7px;
+      height: 7px;
+    }
+
+    .topbar-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .video-stage {
+      position: relative;
+      display: flex;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+      background: #000;
+    }
+
+    .video-stage > .video-area {
+      width: 100%;
+      height: 100%;
+    }
+
     #fallbackImage {
+      display: none;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+
+    #camFallbackImage {
       display: none;
       width: 100%;
       height: 100%;
@@ -104,15 +175,9 @@
       transition: transform 0.08s linear;
     }
 
-    #remoteVideo {
+    #camRemoteVideo {
       will-change: transform;
       transition: transform 0.08s linear;
-    }
-
-    .video-area {
-      position: relative;
-      overflow: hidden;
-      background: #000;
     }
 
     .video-controls-bar {
@@ -178,6 +243,15 @@
       flex-shrink: 0;
     }
 
+    .hint-target-pill {
+      font-size: 0.7rem;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(124, 106, 239, 0.16);
+      color: #c4b5fd;
+      margin-left: 6px;
+    }
+
     .topbar-actions {
       display: flex;
       align-items: center;
@@ -201,27 +275,52 @@
 <body>
   <div class="bg-mesh"></div>
 
-  <!-- Waiting for student -->
   <!-- Mentor Dashboard -->
   <div class="mentor-layout" id="mentorDashboard">
     <div class="mentor-topbar">
       <div class="left">
         <span class="logo-sm">MentorLink</span>
-        
-        <div class="session-badge" style="margin-left: 20px; background: transparent; border: none; padding: 0;">
+
+        <!-- Mode Switcher Tabs -->
+        <div class="mode-tabs" role="tablist">
+          <button class="mode-tab-btn active" id="tabBtnScreen" type="button" role="tab" aria-selected="true">
+            <span class="status-dot offline" id="tabDotScreen"></span>
+            🖥️ Экран
+          </button>
+          <button class="mode-tab-btn" id="tabBtnCam" type="button" role="tab" aria-selected="false">
+            <span class="status-dot offline" id="tabDotCam"></span>
+            📷 Камера
+          </button>
+        </div>
+
+        <div class="session-badge" style="margin-left: 10px; background: transparent; border: none; padding: 0;">
           <select id="studentSelect" style="padding: 6px; border-radius: 4px; background: #222; color: #fff; border: 1px solid #444; width: 250px;">
             <option value="">-- Выберите ученика --</option>
           </select>
           <button id="btnViewStudent" class="btn btn-primary" style="margin-left: 10px; padding: 6px 15px; font-size: 0.85rem;" disabled>Просмотр</button>
         </div>
 
-        <div class="session-badge" style="margin-left: 15px;">
-          <span class="status-dot offline" id="topStatusDot"></span>
-          <span id="connectionStatusText">Не подключён</span>
+        <!-- Tab 1 (Screen) Status -->
+        <div class="topbar-group" id="screenTopStatus">
+          <div class="session-badge">
+            <span class="status-dot offline" id="topStatusDot"></span>
+            <span id="connectionStatusText">Не подключён</span>
+          </div>
+          <div class="session-timer" id="sessionTimer">00:00:00</div>
         </div>
-        <div class="session-timer" id="sessionTimer">00:00:00</div>
+
+        <!-- Tab 2 (USB Camera) Status -->
+        <div class="topbar-group" id="camTopStatus" style="display: none;">
+          <div class="session-badge">
+            <span class="status-dot offline" id="camTopStatusDot"></span>
+            <span id="camConnectionStatusText">Ожидание камеры...</span>
+          </div>
+          <div class="session-timer" id="camSessionTimer">00:00:00</div>
+        </div>
       </div>
-      <div class="right topbar-actions">
+
+      <!-- Tab 1 (Screen) Actions -->
+      <div class="right topbar-actions" id="screenTopActions">
         <button class="btn btn-secondary" style="padding:0.4rem 0.85rem; font-size:0.8rem" id="btnReconnect" disabled>
           🔄 Обновить
         </button>
@@ -232,39 +331,68 @@
           Завершить текущего
         </button>
       </div>
+
+      <!-- Tab 2 (USB Camera) Actions -->
+      <div class="right topbar-actions" id="camTopActions" style="display: none;">
+        <button class="btn btn-secondary" style="padding:0.4rem 0.85rem; font-size:0.8rem" id="btnCamReconnect" disabled>
+          🔄 Обновить
+        </button>
+        <button class="btn btn-secondary" style="padding:0.4rem 0.85rem; font-size:0.8rem" id="btnCamFallbackMode" disabled>
+          🛡 HTTPS-резерв
+        </button>
+        <button class="btn btn-danger" style="padding:0.4rem 1rem; font-size:0.8rem" id="btnCamDisconnect" disabled>
+          Отключить камеру
+        </button>
+      </div>
     </div>
 
-    <div class="video-area" id="videoArea">
-      <div class="video-placeholder" id="videoPlaceholder">
-        <span class="icon">🖥️</span>
-        <p>Ожидание видеопотока (ПК или USB-камера телефона)...</p>
+    <div class="video-stage">
+      <!-- TAB 1: Screen Share (Original, Untouched) -->
+      <div class="video-area" id="videoArea">
+        <div class="video-placeholder" id="videoPlaceholder">
+          <span class="icon">🖥️</span>
+          <p>Ожидание демонстрации экрана студента...</p>
+        </div>
+        <video id="remoteVideo" autoplay playsinline muted style="display:none"></video>
+        <img id="fallbackImage" alt="Резервный кадр экрана" />
       </div>
-      <video id="remoteVideo" autoplay playsinline muted style="display:none"></video>
-      <img id="fallbackImage" alt="Резервный кадр экрана" />
 
-      <div class="video-controls-bar" id="videoControlsBar">
-        <button class="btn btn-secondary" id="btnAudioToggle" title="Включить/выключить звук с телефона">🔇 Звук</button>
-        <button class="btn btn-secondary" id="btnMicToggle" title="Говорить в Bluetooth-наушник телефона">🎙️ Микр.</button>
-        <button class="btn btn-secondary" id="btnRotLeft" title="Повернуть влево на 90°">↺ 90°</button>
-        <button class="btn btn-secondary" id="btnRotRight" title="Повернуть вправо на 90°">↻ 90°</button>
-        <select id="horizonModeSelect" title="Режим автоподстройки горизонта">
-          <option value="off">Горизонт: Выкл</option>
-          <option value="fast">🧭 Авто (Собель+Калман)</option>
-          <option value="docori">📄 AI Текст (DocOri 6МБ)</option>
-          <option value="geocalib">🤖 AI 360° (GeoCalib)</option>
-        </select>
-        <span class="angle-pill" id="horizonAngleBadge">+0.0°</span>
-        <span class="ai-status-mini" id="horizonStatusText"></span>
-        <button class="btn btn-secondary" id="btnHorizonLock" title="Зафиксировать текущий угол">🔓 Фикс</button>
-        <button class="btn btn-secondary" id="btnSharpen" title="Усилить резкость текста и деталей">✨ Резкость</button>
-        <button class="btn btn-secondary" id="btnZoomReset" title="Сбросить масштаб (колёсико — зум)">🔍 1.0×</button>
-        <button class="btn btn-secondary" id="btnRotReset" title="Сбросить угол и зум">0°</button>
+      <!-- TAB 2: Android USB Camera + AI Auto-Horizon + Audio/Mic -->
+      <div class="video-area" id="camVideoArea" style="display: none;">
+        <div class="video-placeholder" id="camVideoPlaceholder">
+          <span class="icon">📷</span>
+          <p>Ожидание USB-камеры с телефона (MentorLink Cam)...</p>
+        </div>
+        <video id="camRemoteVideo" autoplay playsinline muted style="display:none"></video>
+        <img id="camFallbackImage" alt="Резервный кадр камеры" />
+
+        <div class="video-controls-bar" id="videoControlsBar">
+          <button class="btn btn-secondary" id="btnAudioToggle" title="Включить/выключить звук с телефона">🔇 Звук</button>
+          <button class="btn btn-secondary" id="btnMicToggle" title="Говорить в Bluetooth-наушник телефона">🎙️ Микр.</button>
+          <button class="btn btn-secondary" id="btnRotLeft" title="Повернуть влево на 90°">↺ 90°</button>
+          <button class="btn btn-secondary" id="btnRotRight" title="Повернуть вправо на 90°">↻ 90°</button>
+          <select id="horizonModeSelect" title="Режим автоподстройки горизонта">
+            <option value="off">Горизонт: Выкл</option>
+            <option value="fast">🧭 Авто (Собель+Калман)</option>
+            <option value="docori">📄 AI Текст (DocOri 6МБ)</option>
+            <option value="geocalib">🤖 AI 360° (GeoCalib)</option>
+          </select>
+          <span class="angle-pill" id="horizonAngleBadge">+0.0°</span>
+          <span class="ai-status-mini" id="horizonStatusText"></span>
+          <button class="btn btn-secondary" id="btnHorizonLock" title="Зафиксировать текущий угол">🔓 Фикс</button>
+          <button class="btn btn-secondary" id="btnSharpen" title="Усилить резкость текста и деталей">✨ Резкость</button>
+          <button class="btn btn-secondary" id="btnZoomReset" title="Сбросить масштаб (колёсико — зум)">🔍 1.0×</button>
+          <button class="btn btn-secondary" id="btnRotReset" title="Сбросить угол и зум">0°</button>
+        </div>
       </div>
     </div>
 
     <div class="hints-panel">
       <div class="panel-header">
-        <h3>Подсказки</h3>
+        <div style="display:flex; align-items:center;">
+          <h3>Подсказки</h3>
+          <span class="hint-target-pill" id="hintTargetBadge">Экран ПК</span>
+        </div>
         <span style="font-size:0.75rem; color:var(--text-muted)" id="hintCount">0 отправлено</span>
       </div>
 
@@ -279,7 +407,7 @@
     </div>
   </div>
 
-  <!-- SVG-фильтр резкости (Unsharp Mask в реальном времени на GPU) -->
+  <!-- SVG-фильтр резкости (GPU Unsharp Mask только для вкладки Камера) -->
   <svg width="0" height="0" style="position:absolute;pointer-events:none;">
     <defs>
       <filter id="mlSharpenFilter">
@@ -290,7 +418,8 @@
 
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
-  <script src="/js/horizon.js?v=20261220"></script>
-  <script src="/js/mentor.js?v=20261220b"></script>
+  <script src="/js/horizon.js?v=20261220c"></script>
+  <script src="/js/mentor.js?v=20261220c"></script>
+  <script src="/js/cam_mentor.js?v=20261220c"></script>
 </body>
 </html>

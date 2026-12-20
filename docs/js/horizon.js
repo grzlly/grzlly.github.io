@@ -10,9 +10,9 @@
   const GEOCALIB_URL = 'https://huggingface.co/mprib/geocalib-fields-onnx/resolve/d6679bcfd0037829c6d8543a90efc54fd7c934d3/geocalib_fields.onnx';
   const MODEL_CACHE_NAME = 'mentorlink-ai-models-v1';
 
-  const videoArea = document.getElementById('videoArea');
-  const remoteVideo = document.getElementById('remoteVideo');
-  const fallbackImage = document.getElementById('fallbackImage');
+  const videoArea = document.getElementById('camVideoArea');
+  const remoteVideo = document.getElementById('camRemoteVideo');
+  const fallbackImage = document.getElementById('camFallbackImage');
 
   const btnRotLeft = document.getElementById('btnRotLeft');
   const btnRotRight = document.getElementById('btnRotRight');
@@ -74,6 +74,7 @@
   }
 
   function getActiveMediaEl() {
+    if (videoArea && videoArea.style.display === 'none') return null;
     if (remoteVideo && remoteVideo.style.display === 'block' && remoteVideo.videoWidth > 0) {
       return { el: remoteVideo, w: remoteVideo.videoWidth, h: remoteVideo.videoHeight };
     }
