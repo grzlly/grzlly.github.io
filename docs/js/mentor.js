@@ -17,6 +17,8 @@
   const btnDisconnect = document.getElementById('btnDisconnect');
   const btnReconnect = document.getElementById('btnReconnect');
   const btnFallbackMode = document.getElementById('btnFallbackMode');
+  const btnAudioToggle = document.getElementById('btnAudioToggle');
+  const btnMicToggle = document.getElementById('btnMicToggle');
   const connectionStatusText = document.getElementById('connectionStatusText');
 
   // Hide student select UI if present
@@ -26,6 +28,8 @@
   if (btnViewStudent) btnViewStudent.style.display = 'none';
 
   let peerConnection = null;
+  let mentorMicStream = null;
+  let mentorMicEnabled = false;
   let pendingCandidates = [];
   let sentHintsCount = 0;
   let timerInterval = null;
@@ -46,6 +50,7 @@
   function buildIceConfig(forceRelay) {
     return {
       iceServers: [
+        { urls: 'stun:stun.cloudflare.com:3478' },
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
         { urls: 'stun:stun2.l.google.com:19302' },
@@ -165,6 +170,49 @@
     btnSendHint.addEventListener('click', sendHint);
     hintInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendHint(); });
 
+    if (btnAudioToggle) {
+      btnAudioToggle.addEventListener('click', () => {
+        remoteVideo.muted = !remoteVideo.muted;
+        btnAudioToggle.classList.toggle('btn-primary', !remoteVideo.muted);
+        btnAudioToggle.classList.toggle('btn-secondary', remoteVideo.muted);
+        btnAudioToggle.textContent = remoteVideo.muted ? '🔇 Звук' : '🔊 Звук';
+        if (!remoteVideo.muted) {
+          remoteVideo.play().catch(() => {});
+        }
+      });
+    }
+
+    if (btnMicToggle) {
+      btnMicToggle.addEventListener('click', async () => {
+        if (mentorMicEnabled) {
+          mentorMicEnabled = false;
+          if (mentorMicStream) {
+            mentorMicStream.getTracks().forEach(t => t.stop());
+            mentorMicStream = null;
+          }
+          btnMicToggle.classList.remove('btn-success');
+          btnMicToggle.classList.add('btn-secondary');
+          btnMicToggle.textContent = '🎙️ Микр.';
+          if (currentStudentId) requestView(false, true);
+          return;
+        }
+        try {
+          mentorMicStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+          });
+          mentorMicEnabled = true;
+          btnMicToggle.classList.remove('btn-secondary');
+          btnMicToggle.classList.add('btn-success');
+          btnMicToggle.textContent = '🎤 В эфире';
+          showToast('Микрофон включён — голос идёт в наушник телефона', 'success');
+          if (currentStudentId) requestView(false, true);
+        } catch (err) {
+          showToast('Нет доступа к микрофону ПК', 'error');
+        }
+      });
+    }
+
     if (btnReconnect) {
       btnReconnect.addEventListener('click', () => {
         if (!currentStudentId) return;
@@ -224,14 +272,12 @@
     isConnecting = true;
     connectAttempts++;
 
-    // Escalate to forced TURN (UDP+TCP) from attempt 2 onward
     const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts >= 2);
     const isRestart = Boolean(isRestartOpt) || connectAttempts > 1;
     console.log('[Mentor] Requesting view from', currentStudentId, { attempt: connectAttempts, forceRelay });
 
     closePeerConnection();
 
-    // Keep last video frame or fallback image visible during reconnect (avoid jarring black flash)
     const hasVisual = (remoteVideo.style.display === 'block' && remoteVideo.videoWidth > 0) ||
                       (fallbackImage && fallbackImage.style.display === 'block');
     if (!hasVisual) {
@@ -261,7 +307,6 @@
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
 
-    // If WebRTC still fails after 3 attempts (~18s), auto-enable HTTPS fallback while continuing WebRTC retries
     if (connectAttempts >= 3 && !fallbackActive) {
       enableFallbackMode();
     }
@@ -364,9 +409,11 @@
 
     pc.ontrack = (event) => {
       if (pc !== peerConnection) return;
-      console.log('[WebRTC] Remote track received!');
+      console.log('[WebRTC] Remote track received:', event.track.kind);
       const stream = event.streams[0];
-      remoteVideo.srcObject = stream;
+      if (stream) {
+        remoteVideo.srcObject = stream;
+      }
       if (!manualFallback) {
         disableFallbackMode(true);
         remoteVideo.style.display = 'block';
@@ -374,6 +421,7 @@
         topStatusDot.className = 'status-dot online';
       }
       remoteVideo.play().catch(e => console.error('[WebRTC] Play failed:', e));
+      if (window.MentorHorizon) window.MentorHorizon.refresh();
     };
 
     pc.onicecandidate = (event) => {
@@ -413,7 +461,6 @@
           connectionStatusText.textContent = 'Соединение нестабильно, восстановление...';
           topStatusDot.className = 'status-dot offline';
         }
-        // Faster recovery (5s instead of 15s)
         scheduleRetry(5000);
       } else if (state === 'failed') {
         stopStatsLoop();
@@ -427,6 +474,33 @@
 
     try {
       await pc.setRemoteDescription(new RTCSessionDescription({ type: offer.type, sdp: offer.sdp }));
+
+      // Prefer high-clarity H.265 / H.264 codecs if available
+      try {
+        if (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities) {
+          const caps = RTCRtpReceiver.getCapabilities('video');
+          if (caps && caps.codecs) {
+            const preferred = [
+              ...caps.codecs.filter(c => /H265|HEVC/i.test(c.mimeType)),
+              ...caps.codecs.filter(c => /H264/i.test(c.mimeType)),
+              ...caps.codecs.filter(c => !/H265|HEVC|H264/i.test(c.mimeType))
+            ];
+            pc.getTransceivers().forEach(tr => {
+              if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video' && tr.setCodecPreferences) {
+                try { tr.setCodecPreferences(preferred); } catch (ce) {}
+              }
+            });
+          }
+        }
+      } catch (e) {}
+
+      // Attach mentor's microphone track if enabled (two-way audio to phone BT earbud)
+      if (mentorMicEnabled && mentorMicStream) {
+        mentorMicStream.getAudioTracks().forEach(track => {
+          pc.addTrack(track, mentorMicStream);
+        });
+      }
+
       for (const c of pendingCandidates) {
         await pc.addIceCandidate(new RTCIceCandidate(c)).catch(console.error);
       }
