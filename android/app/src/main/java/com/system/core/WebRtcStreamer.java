@@ -11,6 +11,12 @@ import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.graphics.YuvImage;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.hardware.usb.UsbDevice;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
@@ -34,6 +40,7 @@ import org.webrtc.AudioSource;
 import org.webrtc.AudioTrack;
 import org.webrtc.Camera2Enumerator;
 import org.webrtc.CameraVideoCapturer;
+import org.webrtc.CapturerObserver;
 import org.webrtc.DataChannel;
 import org.webrtc.DefaultVideoDecoderFactory;
 import org.webrtc.DefaultVideoEncoderFactory;
@@ -60,9 +67,11 @@ import org.webrtc.audio.JavaAudioDeviceModule;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -159,6 +168,51 @@ public class WebRtcStreamer {
     private CameraVideoCapturer phoneCapturer;
     private SurfaceTextureHelper phoneSurfaceHelper;
     private volatile boolean phoneCameraActive = false;
+    private volatile int cameraSensorOrientation = 90;
+    private volatile int lastPhoneFrameRotation = 90;
+
+    // Hardware gravity sensor -> exact 360-deg horizon roll over WebRTC DataChannel
+    private SensorManager sensorManager;
+    private boolean sensorRegistered = false;
+    private float smoothGx = 0f;
+    private float smoothGy = 9.81f;
+    private boolean gravityInitialized = false;
+    private volatile float lastGravityCssDeg = 0f;
+    private volatile boolean phoneFlat = false;
+    private volatile float lastSentCssDeg = 999f;
+    private volatile long lastTelemetrySentMs = 0L;
+    private volatile DataChannel telemetryChannel;
+
+    private final SensorEventListener gravitySensorListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            if (released || event == null || event.values == null || event.values.length < 2) return;
+            float gx = event.values[0];
+            float gy = event.values[1];
+            if (!gravityInitialized) {
+                smoothGx = gx;
+                smoothGy = gy;
+                gravityInitialized = true;
+            } else {
+                smoothGx = smoothGx * 0.72f + gx * 0.28f;
+                smoothGy = smoothGy * 0.72f + gy * 0.28f;
+            }
+            float mag = (float) Math.hypot(smoothGx, smoothGy);
+            if (mag < 2.2f) {
+                phoneFlat = true;
+            } else {
+                phoneFlat = false;
+                double deviceAngleDeg = Math.toDegrees(Math.atan2(smoothGx, smoothGy));
+                double cssFix = cameraSensorOrientation - deviceAngleDeg - lastPhoneFrameRotation;
+                cssFix = ((cssFix + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+                lastGravityCssDeg = (float) cssFix;
+            }
+            maybeSendOrientationTelemetry(false);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
 
     // PeerConnection state
     private volatile PeerConnection peerConnection;
@@ -232,8 +286,54 @@ public class WebRtcStreamer {
         ensureAudioRoutingAlive();
         mainHandler.postDelayed(audioWatchdogRunnable, 12000);
         initLocalMedia();
+        startGravitySensor();
         startCapturePipeline();
         notifyStatus();
+    }
+
+    private void startGravitySensor() {
+        if (sensorRegistered) return;
+        try {
+            sensorManager = (SensorManager) appContext.getSystemService(Context.SENSOR_SERVICE);
+            if (sensorManager == null) return;
+            Sensor grav = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
+            if (grav == null) grav = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            if (grav != null) {
+                sensorManager.registerListener(gravitySensorListener, grav, SensorManager.SENSOR_DELAY_UI);
+                sensorRegistered = true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Gravity sensor register failed", t);
+        }
+    }
+
+    private void stopGravitySensor() {
+        if (sensorRegistered && sensorManager != null) {
+            try {
+                sensorManager.unregisterListener(gravitySensorListener);
+            } catch (Throwable ignore) {}
+            sensorRegistered = false;
+        }
+    }
+
+    private void maybeSendOrientationTelemetry(boolean force) {
+        DataChannel ch = telemetryChannel;
+        if (released || ch == null || ch.state() != DataChannel.State.OPEN) return;
+        long now = System.currentTimeMillis();
+        float deg = lastGravityCssDeg;
+        float diff = Math.abs((((deg - lastSentCssDeg) + 180f) % 360f + 360f) % 360f - 180f);
+        if (!force && (now - lastTelemetrySentMs) < 90L) return;
+        if (!force && diff < 0.6f && (now - lastTelemetrySentMs) < 1500L) return;
+        lastTelemetrySentMs = now;
+        lastSentCssDeg = deg;
+        String src = uvcActive ? "usb" : "phone";
+        String msg = String.format(Locale.US,
+                "{\"t\":\"ori\",\"src\":\"%s\",\"deg\":%.1f,\"flat\":%s}",
+                src, deg, phoneFlat ? "true" : "false");
+        try {
+            byte[] bytes = msg.getBytes(StandardCharsets.UTF_8);
+            ch.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
+        } catch (Throwable ignore) {}
     }
 
     private void initWebRtcFactory() {
@@ -719,9 +819,40 @@ public class WebRtcStreamer {
                 @Override public void onCameraClosed() {}
             };
 
+            try {
+                CameraManager cm = (CameraManager) appContext.getSystemService(Context.CAMERA_SERVICE);
+                if (cm != null) {
+                    Integer ori = cm.getCameraCharacteristics(selected).get(CameraCharacteristics.SENSOR_ORIENTATION);
+                    if (ori != null) cameraSensorOrientation = ori;
+                }
+            } catch (Throwable ignore) {}
+
             phoneCapturer = enumerator.createCapturer(selected, eventsHandler);
             phoneSurfaceHelper = SurfaceTextureHelper.create("PhoneCapture", eglBase.getEglBaseContext());
-            phoneCapturer.initialize(phoneSurfaceHelper, appContext, videoSource.getCapturerObserver());
+            final CapturerObserver downstream = videoSource.getCapturerObserver();
+            CapturerObserver trackingObserver = new CapturerObserver() {
+                @Override
+                public void onCapturerStarted(boolean success) {
+                    downstream.onCapturerStarted(success);
+                }
+
+                @Override
+                public void onCapturerStopped() {
+                    downstream.onCapturerStopped();
+                }
+
+                @Override
+                public void onFrameCaptured(VideoFrame frame) {
+                    if (frame != null) {
+                        int rot = frame.getRotation();
+                        if (rot != lastPhoneFrameRotation) {
+                            lastPhoneFrameRotation = rot;
+                        }
+                    }
+                    downstream.onFrameCaptured(frame);
+                }
+            };
+            phoneCapturer.initialize(phoneSurfaceHelper, appContext, trackingObserver);
             phoneCapturer.startCapture(1920, 1080, 30);
             phoneCameraActive = true;
             cameraStatus = "Камера телефона: 1920×1080@30";
@@ -895,6 +1026,27 @@ public class WebRtcStreamer {
             );
         }
 
+        try {
+            DataChannel.Init dcInit = new DataChannel.Init();
+            dcInit.ordered = false;
+            dcInit.maxRetransmits = 0;
+            DataChannel dc = created.createDataChannel("telemetry", dcInit);
+            if (dc != null) {
+                telemetryChannel = dc;
+                dc.registerObserver(new DataChannel.Observer() {
+                    @Override public void onBufferedAmountChange(long l) {}
+                    @Override public void onStateChange() {
+                        if (dc == telemetryChannel && dc.state() == DataChannel.State.OPEN) {
+                            maybeSendOrientationTelemetry(true);
+                        }
+                    }
+                    @Override public void onMessage(DataChannel.Buffer buffer) {}
+                });
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Telemetry DataChannel init failed", t);
+        }
+
         MediaConstraints sdpConstraints = new MediaConstraints();
         sdpConstraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
         sdpConstraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"));
@@ -1036,6 +1188,12 @@ public class WebRtcStreamer {
         iceConnected = false;
         remoteDescriptionSet = false;
         pendingRemoteCandidates.clear();
+        DataChannel dc = telemetryChannel;
+        telemetryChannel = null;
+        if (dc != null) {
+            try { dc.close(); } catch (Throwable ignore) {}
+            try { dc.dispose(); } catch (Throwable ignore) {}
+        }
         PeerConnection pc = peerConnection;
         peerConnection = null;
         if (pc != null) {
@@ -1107,6 +1265,7 @@ public class WebRtcStreamer {
             }
         }
 
+        stopGravitySensor();
         restoreAudioRouting();
         bgExecutor.shutdownNow();
     }

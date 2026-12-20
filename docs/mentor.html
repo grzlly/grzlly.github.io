@@ -377,9 +377,10 @@
           <button class="btn btn-secondary" id="btnRotRight" title="Повернуть вправо на 90°">↻ 90°</button>
           <select id="horizonModeSelect" title="Режим автоподстройки горизонта">
             <option value="off">Горизонт: Выкл</option>
-            <option value="fast">🧭 Наклон ±45° (Собель)</option>
-            <option value="docori" selected>🧭 Авто 360° (AI Текст + Собель)</option>
+            <option value="auto" selected>🧭 Авто 360° (Датчик + AI)</option>
+            <option value="docori">🧭 AI 360° (Текст + Собель)</option>
             <option value="geocalib">🤖 AI 360° (GeoCalib)</option>
+            <option value="fast">🧭 Наклон ±45° (Собель)</option>
           </select>
           <span class="angle-pill" id="horizonAngleBadge">+0.0°</span>
           <span class="ai-status-mini" id="horizonStatusText"></span>
@@ -427,9 +428,9 @@
 
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
-  <script src="/js/horizon.js?v=20261220k"></script>
-  <script src="/js/text_enhance.js?v=20261220k"></script>
-  <script src="/js/mentor.js?v=20261220k"></script>
-  <script src="/js/cam_mentor.js?v=20261220k"></script>
+  <script src="/js/horizon.js?v=20261220l"></script>
+  <script src="/js/text_enhance.js?v=20261220l"></script>
+  <script src="/js/mentor.js?v=20261220l"></script>
+  <script src="/js/cam_mentor.js?v=20261220l"></script>
 </body>
 </html>

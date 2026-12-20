@@ -28,9 +28,14 @@
   let baseAngleDeg = 0;
   let fineAngleDeg = 0;
   let displayAngleDeg = 0;
-  let horizonMode = horizonModeSelect ? horizonModeSelect.value : 'docori';
+  let horizonMode = horizonModeSelect ? horizonModeSelect.value : 'auto';
   let angleLocked = false;
   let sharpenEnabled = false;
+
+  let sensorActiveTs = 0;
+  let sensorSrc = '';
+  let sensorFlat = false;
+  let sensorSmoothDeg = null;
 
   let zoomScale = 1.0;
   let panX = 0;
@@ -400,13 +405,21 @@
     const sumExp = exps.reduce((a, b) => a + b, 0);
     let bestIdx = 0;
     let bestProb = 0;
+    let secondProb = 0;
     for (let i = 0; i < 4; i++) {
       const pr = exps[i] / sumExp;
-      if (pr > bestProb) { bestProb = pr; bestIdx = i; }
+      if (pr > bestProb) {
+        secondProb = bestProb;
+        bestProb = pr;
+        bestIdx = i;
+      } else if (pr > secondProb) {
+        secondProb = pr;
+      }
     }
-    const detectedCwDeg = [0, 90, 180, 270][bestIdx];
-    const fixDeg = (360 - detectedCwDeg) % 360;
-    return { fixDeg, confidence: bestProb };
+    // PaddleOCR PP-LCNet_x1_0_doc_ori labels [0, 90, 180, 270] are CCW rotation angles;
+    // rotating CW by the same angle restores upright orientation in CSS rotate(deg).
+    const fixDeg = [0, 90, 180, 270][bestIdx];
+    return { fixDeg, confidence: bestProb, margin: bestProb - secondProb };
   }
 
   async function runGeoCalibInference(media) {
@@ -470,10 +483,42 @@
     return { angleDeg: cssAngleDeg, confidence: Math.min(1.0, mag) };
   }
 
+  function isPhoneSensorActive() {
+    return sensorSrc === 'phone' && !sensorFlat && (Date.now() - sensorActiveTs) < 4000;
+  }
+
+  function onSensorTelemetry(data) {
+    if (!data || typeof data.deg !== 'number' || !Number.isFinite(data.deg)) return;
+    sensorActiveTs = Date.now();
+    sensorSrc = String(data.src || 'phone');
+    sensorFlat = Boolean(data.flat);
+
+    if (horizonMode !== 'auto' || angleLocked) return;
+    if (sensorSrc !== 'phone' || sensorFlat) return;
+
+    const target = normAngle180(data.deg);
+    if (sensorSmoothDeg === null) {
+      sensorSmoothDeg = target;
+    } else {
+      const err = normAngle180(target - sensorSmoothDeg);
+      if (Math.abs(err) >= 0.6) {
+        sensorSmoothDeg = normAngle180(sensorSmoothDeg + err * 0.45);
+      }
+    }
+    kalmanAngle = sensorSmoothDeg;
+    fineAngleDeg = sensorSmoothDeg;
+    setStatus('📱 Датчик');
+    applyTransform();
+  }
+
   async function tickHorizon() {
     if (horizonMode === 'off' || angleLocked) return;
     const media = getActiveMediaEl();
     if (!media) return;
+
+    if (horizonMode === 'auto' && isPhoneSensorActive()) {
+      return;
+    }
 
     if (horizonMode === 'fast') {
       const res = estimateFineTiltSobel(media);
@@ -481,7 +526,7 @@
       return;
     }
 
-    if (horizonMode === 'docori') {
+    if (horizonMode === 'docori' || horizonMode === 'auto') {
       const fine = estimateFineTiltSobel(media);
       if (fine) updateKalman(fine.angleDeg, fine.confidence);
 
@@ -491,21 +536,24 @@
         lastAiRunTs = now;
         try {
           const ori = await runDocOriInference(media);
-          if (ori && ori.confidence >= 0.56) {
+          const accepted = ori && ((ori.confidence >= 0.50) || (ori.confidence >= 0.36 && ori.margin >= 0.08));
+          if (accepted) {
             if (lastDocOriCandidate === ori.fixDeg) {
               docOriStreak++;
             } else {
               lastDocOriCandidate = ori.fixDeg;
               docOriStreak = 1;
             }
-            setStatus(`AI ${ori.fixDeg}° (${Math.round(ori.confidence * 100)}%)`);
-            const needStreak = ori.confidence >= 0.80 ? 1 : 2;
+            const shownFix = normAngle180(ori.fixDeg);
+            setStatus(`AI ${shownFix >= 0 ? '+' : ''}${shownFix}° (${Math.round(ori.confidence * 100)}%)`);
+            const needStreak = ori.confidence >= 0.78 ? 1 : 2;
             if (docOriStreak >= needStreak && baseAngleDeg !== ori.fixDeg) {
               baseAngleDeg = ori.fixDeg;
               applyTransform();
             }
           } else if (ori) {
-            setStatus(`AI ~${ori.fixDeg}° (${Math.round(ori.confidence * 100)}%)`);
+            const shownFix = normAngle180(ori.fixDeg);
+            setStatus(`AI ~${shownFix >= 0 ? '+' : ''}${shownFix}° (${Math.round(ori.confidence * 100)}%)`);
           }
         } catch (e) {
           docOriSession = null;
@@ -603,10 +651,13 @@
         stopLoop();
         fineAngleDeg = 0;
         kalmanAngle = 0;
+        sensorSmoothDeg = null;
         setStatus('');
         applyTransform();
       } else {
-        if (horizonMode === 'fast') setStatus('Собель + Калман');
+        sensorSmoothDeg = null;
+        if (horizonMode === 'auto') setStatus('Датчик + AI...');
+        else if (horizonMode === 'fast') setStatus('Собель + Калман');
         else if (horizonMode === 'docori') setStatus('DocOri AI...');
         else if (horizonMode === 'geocalib') setStatus('GeoCalib AI...');
         startLoop();
@@ -681,13 +732,15 @@
   if (fallbackImage) fallbackImage.addEventListener('load', applyTransform);
 
   if (horizonMode !== 'off') {
-    if (horizonMode === 'fast') setStatus('Собель + Калман');
+    if (horizonMode === 'auto') setStatus('Датчик + AI...');
+    else if (horizonMode === 'fast') setStatus('Собель + Калман');
     else if (horizonMode === 'docori') setStatus('AI 360° (DocOri)...');
     else if (horizonMode === 'geocalib') setStatus('GeoCalib AI...');
     startLoop();
   }
 
   window.MentorHorizon = {
-    refresh: applyTransform
+    refresh: applyTransform,
+    onSensorTelemetry: onSensorTelemetry
   };
 })();

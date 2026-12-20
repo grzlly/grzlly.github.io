@@ -166,7 +166,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261220j',
+        version: '20261220l',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -369,6 +369,7 @@
       peerConnection.onconnectionstatechange = null;
       peerConnection.onicecandidate = null;
       peerConnection.ontrack = null;
+      peerConnection.ondatachannel = null;
       peerConnection.close();
       peerConnection = null;
     }
@@ -525,6 +526,21 @@
 
     const pc = new RTCPeerConnection(buildIceConfig(forceRelay));
     peerConnection = pc;
+
+    pc.ondatachannel = (event) => {
+      if (pc !== peerConnection) return;
+      const ch = event.channel;
+      if (!ch || ch.label !== 'telemetry') return;
+      ch.onmessage = (ev) => {
+        if (pc !== peerConnection) return;
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.t === 'ori' && window.MentorHorizon && window.MentorHorizon.onSensorTelemetry) {
+            window.MentorHorizon.onSensorTelemetry(data);
+          }
+        } catch (e) {}
+      };
+    };
 
     pc.ontrack = (event) => {
       if (pc !== peerConnection) return;
