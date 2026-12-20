@@ -1,5 +1,5 @@
 /**
- * MentorLink — AI Auto-Horizon (Sobel+Kalman / PP-LCNet DocOri / GeoCalib ECCV 2024) + Sharpness + Zoom/Pan
+ * MentorLink — AI Auto-Horizon (Sobel+Kalman / PP-LCNet DocOri / GeoCalib ECCV 2024) + Zoom/Pan
  */
 (function () {
   'use strict';
@@ -13,6 +13,7 @@
   const videoArea = document.getElementById('camVideoArea');
   const remoteVideo = document.getElementById('camRemoteVideo');
   const fallbackImage = document.getElementById('camFallbackImage');
+  const enhanceCanvas = document.getElementById('camEnhanceCanvas');
 
   const btnRotLeft = document.getElementById('btnRotLeft');
   const btnRotRight = document.getElementById('btnRotRight');
@@ -24,15 +25,13 @@
   const btnSharpen = document.getElementById('btnSharpen');
   const btnZoomReset = document.getElementById('btnZoomReset');
 
-  // Transform state
-  let baseAngleDeg = 0;        // Manual 90° increments or DocOri quadrant
-  let fineAngleDeg = 0;        // Smooth Kalman-filtered offset (-180..180 for GeoCalib, -45..45 for fast/docori)
-  let displayAngleDeg = 0;     // Continuous unwrapped angle for smooth CSS rotation
-  let horizonMode = 'off';     // 'off' | 'fast' | 'docori' | 'geocalib'
+  let baseAngleDeg = 0;
+  let fineAngleDeg = 0;
+  let displayAngleDeg = 0;
+  let horizonMode = 'off';
   let angleLocked = false;
   let sharpenEnabled = false;
 
-  // Zoom & pan state
   let zoomScale = 1.0;
   let panX = 0;
   let panY = 0;
@@ -40,14 +39,12 @@
   let dragStartX = 0;
   let dragStartY = 0;
 
-  // 1D Kalman / damped filter state
   let kalmanAngle = 0;
   let kalmanP = 10.0;
   const KALMAN_Q = 0.65;
   const KALMAN_R = 4.5;
   const DEADBAND_DEG = 1.2;
 
-  // AI sessions
   let ortLoaded = false;
   let docOriSession = null;
   let geoCalibSession = null;
@@ -56,7 +53,6 @@
   let lastDocOriCandidate = null;
   let docOriStreak = 0;
 
-  // Offscreen canvases for frame extraction
   const gradCanvas = document.createElement('canvas');
   const gradCtx = gradCanvas.getContext('2d', { willReadFrequently: true });
   const aiCanvas = document.createElement('canvas');
@@ -90,11 +86,9 @@
       ? fineAngleDeg
       : (baseAngleDeg + fineAngleDeg);
 
-    // Shortest angular delta for smooth unwrapping
     const delta = normAngle180(targetDeg - displayAngleDeg);
     displayAngleDeg += delta;
 
-    // Compute auto-fit scale so rotated media fits cleanly inside #videoArea
     let fitScale = 1.0;
     if (media && videoArea) {
       const cw = videoArea.clientWidth || 1280;
@@ -123,10 +117,12 @@
     const transformStr = `translate(${panX.toFixed(1)}px, ${panY.toFixed(1)}px) rotate(${displayAngleDeg.toFixed(2)}deg) scale(${finalScale.toFixed(4)})`;
     const filterStr = sharpenEnabled ? 'url(#mlSharpenFilter) contrast(1.06)' : 'none';
 
-    [remoteVideo, fallbackImage].forEach(el => {
+    [remoteVideo, fallbackImage, enhanceCanvas].forEach(el => {
       if (!el) return;
       el.style.transform = transformStr;
-      el.style.filter = filterStr;
+      if (el !== enhanceCanvas) {
+        el.style.filter = filterStr;
+      }
     });
 
     if (horizonAngleBadge) {
@@ -151,9 +147,6 @@
     applyTransform();
   }
 
-  // =========================================================================
-  // 1. Fast Gradient Orientation Histogram (Sobel, mod 90°, 2-4ms/frame)
-  // =========================================================================
   function estimateFineTiltSobel(media) {
     const tw = 240;
     const th = Math.max(96, Math.round((tw * media.h) / media.w));
@@ -238,14 +231,24 @@
     };
   }
 
-  // =========================================================================
-  // 2. ONNX Runtime Web Loader + Cache API Model Fetcher
-  // =========================================================================
   function loadOrtScript() {
     if (ortLoaded && window.ort) return Promise.resolve(window.ort);
+    if (window.ort) {
+      window.ort.env.wasm.wasmPaths = ORT_WASM_BASE;
+      window.ort.env.wasm.numThreads = 1;
+      ortLoaded = true;
+      return Promise.resolve(window.ort);
+    }
     return new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[data-mentor-ort="1"]');
+      if (existing) {
+        existing.addEventListener('load', () => { ortLoaded = true; resolve(window.ort); });
+        existing.addEventListener('error', () => reject(new Error('Не удалось загрузить onnxruntime-web')));
+        return;
+      }
       const s = document.createElement('script');
       s.src = ORT_CDN;
+      s.dataset.mentorOrt = '1';
       s.onload = () => {
         if (window.ort) {
           window.ort.env.wasm.wasmPaths = ORT_WASM_BASE;
@@ -260,6 +263,8 @@
       document.head.appendChild(s);
     });
   }
+
+  window.MentorLoadOrt = loadOrtScript;
 
   async function fetchModelBuffer(url, label) {
     try {
@@ -326,9 +331,6 @@
     }
   }
 
-  // =========================================================================
-  // 3. PP-LCNet_x1_0_doc_ori (0°/90°/180°/270° screen/text orientation)
-  // =========================================================================
   async function runDocOriInference(media) {
     if (!docOriSession) {
       docOriSession = await createOrtSession(DOC_ORI_URL, 'DocOri 6.5МБ');
@@ -368,9 +370,6 @@
     return { fixDeg, confidence: bestProb };
   }
 
-  // =========================================================================
-  // 4. GeoCalib (ECCV 2024 ETH Zurich) — Dense up_field -> 360° roll
-  // =========================================================================
   async function runGeoCalibInference(media) {
     if (!geoCalibSession) {
       geoCalibSession = await createOrtSession(GEOCALIB_URL, 'GeoCalib 113МБ');
@@ -423,9 +422,6 @@
     return { angleDeg: cssAngleDeg, confidence: Math.min(1.0, mag) };
   }
 
-  // =========================================================================
-  // 5. Main Processing Loop
-  // =========================================================================
   async function tickHorizon() {
     if (horizonMode === 'off' || angleLocked) return;
     const media = getActiveMediaEl();
@@ -499,9 +495,6 @@
     }
   }
 
-  // =========================================================================
-  // 6. UI Controls & Zoom / Pan
-  // =========================================================================
   if (btnRotLeft) {
     btnRotLeft.addEventListener('click', () => {
       baseAngleDeg = (baseAngleDeg - 90 + 360) % 360;

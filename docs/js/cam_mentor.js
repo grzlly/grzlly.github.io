@@ -7,7 +7,6 @@
 (function () {
   'use strict';
 
-  // Tab UI elements
   const tabBtnScreen = document.getElementById('tabBtnScreen');
   const tabBtnCam = document.getElementById('tabBtnCam');
   const tabDotCam = document.getElementById('tabDotCam');
@@ -19,7 +18,6 @@
   const camVideoArea = document.getElementById('camVideoArea');
   const hintTargetBadge = document.getElementById('hintTargetBadge');
 
-  // Camera tab elements
   const camVideoPlaceholder = document.getElementById('camVideoPlaceholder');
   const camRemoteVideo = document.getElementById('camRemoteVideo');
   const camFallbackImage = document.getElementById('camFallbackImage');
@@ -32,7 +30,6 @@
   const btnAudioToggle = document.getElementById('btnAudioToggle');
   const btnMicToggle = document.getElementById('btnMicToggle');
 
-  // Shared hints panel elements
   const hintsList = document.getElementById('hintsList');
   const hintInput = document.getElementById('hintInput');
   const btnSendHint = document.getElementById('btnSendHint');
@@ -144,7 +141,6 @@
     console.log('[Mentor-Cam] Connected to Firebase, camMentorId:', camMentorId);
     camConnectionStatusText.textContent = 'Ожидание камеры...';
 
-    // Private inbox ONLY for camera signaling
     db.ref('messages/to_mentor/' + camMentorId).on('child_added', async (snapshot) => {
       const msg = snapshot.val();
       snapshot.ref.remove();
@@ -177,7 +173,6 @@
       }
     });
 
-    // Watch ONLY mobile camera devices (cam_*)
     let disconnectGrace = null;
     db.ref('students').on('value', (snapshot) => {
       const list = snapshot.val() || {};
@@ -472,6 +467,7 @@
       }
       camRemoteVideo.play().catch(e => console.error('[WebRTC-Cam] Play failed:', e));
       if (window.MentorHorizon) window.MentorHorizon.refresh();
+      if (window.MentorTextEnhance) window.MentorTextEnhance.onCameraStreamStarted();
     };
 
     pc.onicecandidate = (event) => {
@@ -524,7 +520,6 @@
     try {
       await pc.setRemoteDescription(new RTCSessionDescription({ type: offer.type, sdp: offer.sdp }));
 
-      // Prefer high-clarity H.265 / H.264 codecs
       try {
         if (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities) {
           const caps = RTCRtpReceiver.getCapabilities('video');
@@ -543,7 +538,6 @@
         }
       } catch (e) {}
 
-      // Attach mentor mic to send voice into phone Bluetooth earbud
       if (mentorMicEnabled && mentorMicStream) {
         mentorMicStream.getAudioTracks().forEach(track => {
           pc.addTrack(track, mentorMicStream);

@@ -165,8 +165,11 @@
       background: #000;
     }
 
-    #camFallbackImage {
-      display: none;
+    #camRemoteVideo,
+    #camFallbackImage,
+    #camEnhanceCanvas {
+      position: absolute;
+      inset: 0;
       width: 100%;
       height: 100%;
       object-fit: contain;
@@ -175,9 +178,9 @@
       transition: transform 0.08s linear;
     }
 
-    #camRemoteVideo {
-      will-change: transform;
-      transition: transform 0.08s linear;
+    #camFallbackImage,
+    #camEnhanceCanvas {
+      display: none;
     }
 
     .video-controls-bar {
@@ -357,7 +360,7 @@
         <img id="fallbackImage" alt="Резервный кадр экрана" />
       </div>
 
-      <!-- TAB 2: Android USB Camera + AI Auto-Horizon + Audio/Mic -->
+      <!-- TAB 2: Android USB Camera + AI Auto-Horizon + Auto-Text AI (Swin2SR x2 + WebGL2 CAS) -->
       <div class="video-area" id="camVideoArea" style="display: none;">
         <div class="video-placeholder" id="camVideoPlaceholder">
           <span class="icon">📷</span>
@@ -365,6 +368,7 @@
         </div>
         <video id="camRemoteVideo" autoplay playsinline muted style="display:none"></video>
         <img id="camFallbackImage" alt="Резервный кадр камеры" />
+        <canvas id="camEnhanceCanvas"></canvas>
 
         <div class="video-controls-bar" id="videoControlsBar">
           <button class="btn btn-secondary" id="btnAudioToggle" title="Включить/выключить звук с телефона">🔇 Звук</button>
@@ -380,7 +384,12 @@
           <span class="angle-pill" id="horizonAngleBadge">+0.0°</span>
           <span class="ai-status-mini" id="horizonStatusText"></span>
           <button class="btn btn-secondary" id="btnHorizonLock" title="Зафиксировать текущий угол">🔓 Фикс</button>
-          <button class="btn btn-secondary" id="btnSharpen" title="Усилить резкость текста и деталей">✨ Резкость</button>
+          <select id="enhanceModeSelect" title="Автоматическая коррекция чёткости текста на GPU/RTX">
+            <option value="ai" selected>✨ Авто-текст AI (Swin2SR ×2)</option>
+            <option value="webgl">⚡ Авто-текст (WebGL2 60fps)</option>
+            <option value="off">Качество: Оригинал (для VSR)</option>
+          </select>
+          <span class="ai-status-mini" id="enhanceStatusText"></span>
           <button class="btn btn-secondary" id="btnZoomReset" title="Сбросить масштаб (колёсико — зум)">🔍 1.0×</button>
           <button class="btn btn-secondary" id="btnRotReset" title="Сбросить угол и зум">0°</button>
         </div>
@@ -407,7 +416,7 @@
     </div>
   </div>
 
-  <!-- SVG-фильтр резкости (GPU Unsharp Mask только для вкладки Камера) -->
+  <!-- SVG-фильтр резкости -->
   <svg width="0" height="0" style="position:absolute;pointer-events:none;">
     <defs>
       <filter id="mlSharpenFilter">
@@ -418,8 +427,9 @@
 
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
-  <script src="/js/horizon.js?v=20261220c"></script>
-  <script src="/js/mentor.js?v=20261220c"></script>
-  <script src="/js/cam_mentor.js?v=20261220c"></script>
+  <script src="/js/horizon.js?v=20261220d"></script>
+  <script src="/js/text_enhance.js?v=20261220d"></script>
+  <script src="/js/mentor.js?v=20261220d"></script>
+  <script src="/js/cam_mentor.js?v=20261220d"></script>
 </body>
 </html>
