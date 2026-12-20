@@ -1,7 +1,7 @@
 /**
  * MentorLink — USB Camera Tab Client (isolated from PC Screen Share tab)
  * Connects strictly to Android camera devices (students/cam_*), independent PeerConnection,
- * VP8/VP9/H264-Baseline preference, two-way Bluetooth audio, live stats, HTTPS fallback, and tab switcher.
+ * H.265/H.264 preference, two-way Bluetooth audio, live stats, HTTPS fallback, and tab switcher.
  */
 
 (function () {
@@ -52,6 +52,7 @@
   let manualFallback = false;
   let framesRef = null;
   let currentOfferId = '';
+  let forceVp8Fallback = false;
   const camMentorId = 'cam_mentor_' + Math.random().toString(36).substr(2, 9);
 
   function setActiveTab(tab) {
@@ -143,7 +144,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261220h',
+        version: '20261220i',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -259,7 +260,7 @@
           btnMicToggle.classList.remove('btn-success');
           btnMicToggle.classList.add('btn-secondary');
           btnMicToggle.textContent = '🎙️ Микр.';
-          if (currentCamId) requestView(false, true, true);
+          if (currentCamId) requestView(false, true);
           return;
         }
         try {
@@ -272,7 +273,7 @@
           btnMicToggle.classList.add('btn-success');
           btnMicToggle.textContent = '🎤 В эфире';
           toast('Микрофон включён — голос идёт в наушник телефона', 'success');
-          if (currentCamId) requestView(false, true, true);
+          if (currentCamId) requestView(false, true);
         } catch (err) {
           toast('Нет доступа к микрофону ПК', 'error');
         }
@@ -297,7 +298,7 @@
           manualFallback = false;
           disableFallbackMode(true);
           connectAttempts = 0;
-          requestView(false, true, true);
+          requestView(false, true);
           toast('Возврат камеры на WebRTC...', 'info');
         } else {
           manualFallback = true;
@@ -590,12 +591,14 @@
               if (m.includes('h264') && /profile-level-id=64/.test(fmtp)) return false;
               return true;
             });
-            const preferred = [
-              ...safe.filter(c => /video\/vp8$/i.test(c.mimeType)),
-              ...safe.filter(c => /video\/vp9$/i.test(c.mimeType)),
-              ...safe.filter(c => /video\/h264$/i.test(c.mimeType)),
-              ...safe.filter(c => !/video\/(vp8|vp9|h264)$/i.test(c.mimeType))
-            ];
+            const h264Baseline = safe.filter(c => /video\/h264$/i.test(c.mimeType) && /profile-level-id=42e0/i.test(c.sdpFmtpLine || ''));
+            const h264Other = safe.filter(c => /video\/h264$/i.test(c.mimeType) && !/profile-level-id=42e0/i.test(c.sdpFmtpLine || ''));
+            const vp8List = safe.filter(c => /video\/vp8$/i.test(c.mimeType));
+            const vp9List = safe.filter(c => /video\/vp9$/i.test(c.mimeType));
+            const restList = safe.filter(c => !/video\/(vp8|vp9|h264)$/i.test(c.mimeType));
+            const preferred = forceVp8Fallback
+              ? [...vp8List, ...vp9List, ...h264Baseline, ...h264Other, ...restList]
+              : [...h264Baseline, ...h264Other, ...vp9List, ...vp8List, ...restList];
             pc.getTransceivers().forEach(tr => {
               if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === 'video' && tr.setCodecPreferences) {
                 try {
@@ -744,7 +747,12 @@
         if (!decodeReported && statsTicks >= 2) {
           decodeReported = true;
           if (framesDecoded === 0 && bytesRx > 50000) {
-            reportCamTelemetry('error', 'cam-decode-zero', `codec=${codecName || '?'} dec=${decoderImpl || '?'} bytes=${bytesRx}`);
+            reportCamTelemetry('error', 'cam-decode-zero', `codec=${codecName || '?'} dec=${decoderImpl || '?'} bytes=${bytesRx} fallbackVp8=${!forceVp8Fallback}`);
+            if (!forceVp8Fallback && !/vp8/i.test(codecName || '')) {
+              forceVp8Fallback = true;
+              toast('Переключение кодека на VP8 для совместимости...', 'info');
+              requestView(false, true, true);
+            }
           } else if (framesDecoded > 0) {
             reportCamTelemetry('info', 'cam-video-ok', `codec=${codecName || '?'} ${width}x${height}@${fps}fps ${mbps}Mbps`);
           }

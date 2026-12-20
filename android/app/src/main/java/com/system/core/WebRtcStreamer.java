@@ -255,7 +255,7 @@ public class WebRtcStreamer {
         DefaultVideoEncoderFactory encoderFactory = new DefaultVideoEncoderFactory(
                 eglBase.getEglBaseContext(),
                 true,  // enableIntelVp8Encoder
-                true   // enableH264HighProfile
+                false  // use HW H264 Constrained Baseline (30-60fps, universal browser decode)
         );
         DefaultVideoDecoderFactory decoderFactory = new DefaultVideoDecoderFactory(
                 eglBase.getEglBaseContext()
@@ -946,7 +946,7 @@ public class WebRtcStreamer {
             if (params.encodings != null) {
                 for (RtpParameters.Encoding enc : params.encodings) {
                     enc.maxBitrateBps = 8_000_000;
-                    enc.minBitrateBps = 1_500_000;
+                    enc.minBitrateBps = 2_000_000;
                     enc.maxFramerate = 60;
                     enc.scaleResolutionDownBy = 1.0;
                 }

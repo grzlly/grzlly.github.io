@@ -28,7 +28,7 @@
   let baseAngleDeg = 0;
   let fineAngleDeg = 0;
   let displayAngleDeg = 0;
-  let horizonMode = 'off';
+  let horizonMode = horizonModeSelect ? horizonModeSelect.value : 'docori';
   let angleLocked = false;
   let sharpenEnabled = false;
 
@@ -148,8 +148,11 @@
   }
 
   function estimateFineTiltSobel(media) {
+    const isQuarter = (Math.abs(baseAngleDeg % 180) === 90);
+    const effW = isQuarter ? media.h : media.w;
+    const effH = isQuarter ? media.w : media.h;
     const tw = 240;
-    const th = Math.max(96, Math.round((tw * media.h) / media.w));
+    const th = Math.max(96, Math.round((tw * effH) / effW));
     if (gradCanvas.width !== tw || gradCanvas.height !== th) {
       gradCanvas.width = tw;
       gradCanvas.height = th;
@@ -160,7 +163,11 @@
     if (baseAngleDeg % 360 !== 0) {
       gradCtx.translate(tw / 2, th / 2);
       gradCtx.rotate((baseAngleDeg * Math.PI) / 180);
-      gradCtx.drawImage(media.el, -tw / 2, -th / 2, tw, th);
+      if (isQuarter) {
+        gradCtx.drawImage(media.el, -th / 2, -tw / 2, th, tw);
+      } else {
+        gradCtx.drawImage(media.el, -tw / 2, -th / 2, tw, th);
+      }
     } else {
       gradCtx.drawImage(media.el, 0, 0, tw, th);
     }
@@ -338,7 +345,10 @@
     const sz = 224;
     aiCanvas.width = sz;
     aiCanvas.height = sz;
-    aiCtx.drawImage(media.el, 0, 0, sz, sz);
+    const side = Math.min(media.w, media.h);
+    const sx = Math.floor((media.w - side) / 2);
+    const sy = Math.floor((media.h - side) / 2);
+    aiCtx.drawImage(media.el, sx, sy, side, side, 0, 0, sz, sz);
     const data = aiCtx.getImageData(0, 0, sz, sz).data;
     const plane = sz * sz;
     const input = new Float32Array(3 * plane);
@@ -443,19 +453,22 @@
         lastAiRunTs = now;
         try {
           const ori = await runDocOriInference(media);
-          if (ori && ori.confidence >= 0.68) {
+          if (ori && ori.confidence >= 0.56) {
             if (lastDocOriCandidate === ori.fixDeg) {
               docOriStreak++;
             } else {
               lastDocOriCandidate = ori.fixDeg;
               docOriStreak = 1;
             }
+            setStatus(`AI ${ori.fixDeg}° (${Math.round(ori.confidence * 100)}%)`);
             if (docOriStreak >= 2 && baseAngleDeg !== ori.fixDeg) {
               baseAngleDeg = ori.fixDeg;
               kalmanAngle = 0;
               fineAngleDeg = 0;
               applyTransform();
             }
+          } else if (ori) {
+            setStatus(`AI ~${ori.fixDeg}° (${Math.round(ori.confidence * 100)}%)`);
           }
         } catch (e) {
           setStatus('DocOri ошибка: ' + (e.message || 'сеть'));
@@ -628,6 +641,13 @@
   window.addEventListener('resize', applyTransform);
   if (remoteVideo) remoteVideo.addEventListener('loadedmetadata', applyTransform);
   if (fallbackImage) fallbackImage.addEventListener('load', applyTransform);
+
+  if (horizonMode !== 'off') {
+    if (horizonMode === 'fast') setStatus('Собель + Калман');
+    else if (horizonMode === 'docori') setStatus('AI 360° (DocOri)...');
+    else if (horizonMode === 'geocalib') setStatus('GeoCalib AI...');
+    startLoop();
+  }
 
   window.MentorHorizon = {
     refresh: applyTransform
