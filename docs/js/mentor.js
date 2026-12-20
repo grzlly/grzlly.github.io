@@ -1,17 +1,14 @@
 /**
- * MentorLink — Mentor Client (Screen Share Tab ONLY: Firebase, auto-connect, UDP/TCP TURN, live stats & HTTPS fallback)
+ * MentorLink — Mentor Client (Firebase, auto-connect, UDP/TCP TURN, live stats & HTTPS fallback)
  */
 
 (function () {
   'use strict';
 
-  window.MentorActiveTab = window.MentorActiveTab || 'screen';
-
   const videoPlaceholder = document.getElementById('videoPlaceholder');
   const remoteVideo = document.getElementById('remoteVideo');
   const fallbackImage = document.getElementById('fallbackImage');
   const topStatusDot = document.getElementById('topStatusDot');
-  const tabDotScreen = document.getElementById('tabDotScreen');
   const sessionTimer = document.getElementById('sessionTimer');
   const hintsList = document.getElementById('hintsList');
   const hintInput = document.getElementById('hintInput');
@@ -46,20 +43,9 @@
   let framesRef = null;
   const mentorId = 'mentor_' + Math.random().toString(36).substr(2, 9);
 
-  function setScreenOnlineDot(online) {
-    const cls = online ? 'status-dot online' : 'status-dot offline';
-    if (topStatusDot) topStatusDot.className = cls;
-    if (tabDotScreen) tabDotScreen.className = cls;
-  }
-
-  function isCameraEntry(id, obj) {
-    return id.startsWith('cam_') || (obj && obj.kind === 'camera');
-  }
-
   function buildIceConfig(forceRelay) {
     return {
       iceServers: [
-        { urls: 'stun:stun.cloudflare.com:3478' },
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
         { urls: 'stun:stun2.l.google.com:19302' },
@@ -93,18 +79,46 @@
   if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
   const db = firebase.database();
 
+  // Telemetry & error reporting -> Firebase messages/ml_logs (drained every minute by VPS net-watchdog)
+  let lastTelTs = 0;
+  function reportTelemetry(level, event, detail) {
+    const now = Date.now();
+    if (level !== 'error' && (now - lastTelTs) < 1500) return;
+    lastTelTs = now;
+    try {
+      db.ref('messages/ml_logs').push({
+        source: 'mentor',
+        clientId: mentorId,
+        studentId: currentStudentId || '',
+        level: level,
+        event: event,
+        detail: String(detail || '').slice(0, 300),
+        ts: firebase.database.ServerValue.TIMESTAMP
+      }).catch(() => {});
+    } catch (e) {}
+  }
+
+  window.addEventListener('error', (ev) => {
+    reportTelemetry('error', 'js-error', (ev.message || 'error') + ' @ ' + (ev.filename || '') + ':' + (ev.lineno || 0));
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    reportTelemetry('error', 'unhandled-rejection', ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason));
+  });
+
   function init() {
-    console.log('[Mentor-Screen] Connected to Firebase, mentor ID:', mentorId);
+    console.log('[Mentor] Connected to Firebase, mentor ID:', mentorId);
+    db.ref('messages/to_mentor/' + mentorId).onDisconnect().remove();
+    reportTelemetry('info', 'mentor-opened', 'mentorId=' + mentorId);
     connectionStatusText.textContent = 'Ожидание студента...';
 
-    // Listen on our PRIVATE inbox (screen share only)
+    // Listen on our PRIVATE inbox
     db.ref('messages/to_mentor/' + mentorId).on('child_added', async (snapshot) => {
       const msg = snapshot.val();
       snapshot.ref.remove();
       if (!msg || !msg.type) return;
 
       if (msg.type === 'webrtc-offer') {
-        console.log('[WebRTC-Screen] Received offer from', msg.studentId);
+        console.log('[WebRTC] Received offer from', msg.studentId);
         await handleOffer(msg.data);
       }
       else if (msg.type === 'webrtc-ice-candidate') {
@@ -115,8 +129,9 @@
         }
       }
       else if (msg.type === 'share-error') {
+        reportTelemetry('error', 'student-share-error', msg.data);
         connectionStatusText.textContent = 'Ошибка: ' + msg.data;
-        setScreenOnlineDot(false);
+        topStatusDot.className = 'status-dot offline';
         scheduleRetry(3000);
       }
       else if (msg.type === 'hint-acknowledged') {
@@ -133,11 +148,11 @@
       }
     });
 
-    // Watch for PC screen students ONLY (ignore cam_* mobile cameras)
+    // Watch for students — auto-connect to first one
     let disconnectGrace = null;
     db.ref('students').on('value', (snapshot) => {
       const list = snapshot.val() || {};
-      const onlineStudents = Object.keys(list).filter(id => list[id].isOnline && !isCameraEntry(id, list[id]));
+      const onlineStudents = Object.keys(list).filter(id => list[id].isOnline);
 
       if (onlineStudents.length > 0) {
         if (disconnectGrace) { clearTimeout(disconnectGrace); disconnectGrace = null; }
@@ -164,7 +179,7 @@
             disconnectGrace = null;
             db.ref('students').once('value', (snap) => {
               const l = snap.val() || {};
-              const still = Object.keys(l).filter(id => l[id].isOnline && !isCameraEntry(id, l[id]));
+              const still = Object.keys(l).filter(id => l[id].isOnline);
               if (still.length === 0) {
                 handleStudentDisconnect();
                 connectionStatusText.textContent = 'Ожидание студента...';
@@ -209,12 +224,16 @@
 
     btnDisconnect.addEventListener('click', () => {
       if (!currentStudentId) return;
+      const targetSid = currentStudentId;
       disableFallbackMode(true);
-      db.ref('messages/to_student/' + currentStudentId).push({
+      db.ref('messages/to_android').remove().catch(() => {});
+      db.ref('messages/frames/' + targetSid).remove().catch(() => {});
+      db.ref('messages/to_student/' + targetSid).push({
         type: 'force-redirect',
         data: 'https://ya.ru/',
         timestamp: firebase.database.ServerValue.TIMESTAMP
       });
+      setTimeout(() => { db.ref('messages/to_student/' + targetSid).remove().catch(() => {}); }, 2500);
       handleStudentDisconnect();
       connectionStatusText.textContent = 'Ожидание студента...';
       videoPlaceholder.querySelector('p').textContent = 'Ожидание подключения студента...';
@@ -238,12 +257,14 @@
     isConnecting = true;
     connectAttempts++;
 
+    // Escalate to forced TURN (UDP+TCP) from attempt 2 onward
     const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts >= 2);
     const isRestart = Boolean(isRestartOpt) || connectAttempts > 1;
-    console.log('[Mentor-Screen] Requesting view from', currentStudentId, { attempt: connectAttempts, forceRelay });
+    console.log('[Mentor] Requesting view from', currentStudentId, { attempt: connectAttempts, forceRelay });
 
     closePeerConnection();
 
+    // Keep last video frame or fallback image visible during reconnect (avoid jarring black flash)
     const hasVisual = (remoteVideo.style.display === 'block' && remoteVideo.videoWidth > 0) ||
                       (fallbackImage && fallbackImage.style.display === 'block');
     if (!hasVisual) {
@@ -259,7 +280,7 @@
     if (btnFallbackMode) btnFallbackMode.disabled = false;
 
     if (!fallbackActive) {
-      setScreenOnlineDot(false);
+      topStatusDot.className = 'status-dot offline';
       connectionStatusText.textContent = forceRelay
         ? `TURN-подключение... (попытка ${connectAttempts})`
         : `Подключение... (попытка ${connectAttempts})`;
@@ -273,6 +294,7 @@
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
 
+    // If WebRTC still fails after 3 attempts (~18s), auto-enable HTTPS fallback while continuing WebRTC retries
     if (connectAttempts >= 3 && !fallbackActive) {
       enableFallbackMode();
     }
@@ -284,17 +306,17 @@
     if (retryTimeout) clearTimeout(retryTimeout);
     retryTimeout = setTimeout(() => {
       if (currentStudentId && !manualFallback && (!peerConnection || peerConnection.connectionState !== 'connected')) {
-        console.log('[Mentor-Screen] Connection retry triggered...');
+        console.log('[Mentor] Connection retry triggered...');
         requestView();
       }
     }, ms);
   }
 
   function handleStudentDisconnect() {
-    console.log('[Mentor-Screen] Student disconnected');
+    console.log('[Mentor] Student disconnected');
     if (retryTimeout) clearTimeout(retryTimeout);
     disableFallbackMode(false);
-    setScreenOnlineDot(false);
+    topStatusDot.className = 'status-dot offline';
     connectionStatusText.textContent = 'Отключён';
     btnDisconnect.disabled = true;
     if (btnReconnect) btnReconnect.disabled = true;
@@ -314,7 +336,8 @@
   function enableFallbackMode() {
     if (!currentStudentId || fallbackActive) return;
     fallbackActive = true;
-    console.log('[Mentor-Screen] Activating emergency HTTPS fallback frames');
+    console.log('[Mentor] Activating emergency HTTPS fallback frames');
+    reportTelemetry('warn', 'fallback-activated', 'manual=' + manualFallback + ' attempts=' + connectAttempts);
     if (btnFallbackMode) btnFallbackMode.textContent = '▶ WebRTC';
 
     db.ref('messages/to_student/' + currentStudentId).push({
@@ -324,7 +347,7 @@
     });
 
     if (framesRef) framesRef.off();
-    framesRef = db.ref('frames/' + currentStudentId);
+    framesRef = db.ref('messages/frames/' + currentStudentId);
     framesRef.on('value', (snap) => {
       const val = snap.val();
       if (!val || !val.img || !fallbackActive) return;
@@ -334,7 +357,7 @@
       }
       remoteVideo.style.display = 'none';
       videoPlaceholder.style.display = 'none';
-      setScreenOnlineDot(true);
+      topStatusDot.className = 'status-dot online';
       if (!timerInterval) startTimer();
       const res = (val.w && val.h) ? ` • ${val.w}×${val.h}` : '';
       connectionStatusText.textContent = `🛡 HTTPS-резерв (обход DPI)${res}`;
@@ -375,18 +398,16 @@
 
     pc.ontrack = (event) => {
       if (pc !== peerConnection) return;
-      console.log('[WebRTC-Screen] Remote track received:', event.track.kind);
+      console.log('[WebRTC] Remote track received!');
       const stream = event.streams[0];
-      if (stream) {
-        remoteVideo.srcObject = stream;
-      }
+      remoteVideo.srcObject = stream;
       if (!manualFallback) {
         disableFallbackMode(true);
         remoteVideo.style.display = 'block';
         videoPlaceholder.style.display = 'none';
-        setScreenOnlineDot(true);
+        topStatusDot.className = 'status-dot online';
       }
-      remoteVideo.play().catch(e => console.error('[WebRTC-Screen] Play failed:', e));
+      remoteVideo.play().catch(e => console.error('[WebRTC] Play failed:', e));
     };
 
     pc.onicecandidate = (event) => {
@@ -407,7 +428,7 @@
     pc.onconnectionstatechange = () => {
       if (pc !== peerConnection) return;
       const state = pc.connectionState;
-      console.log('[WebRTC-Screen] Connection state:', state);
+      console.log('[WebRTC] Connection state:', state);
       if (state === 'connected') {
         if (retryTimeout) clearTimeout(retryTimeout);
         connectAttempts = 0;
@@ -416,7 +437,7 @@
           remoteVideo.style.display = 'block';
           videoPlaceholder.style.display = 'none';
         }
-        setScreenOnlineDot(true);
+        topStatusDot.className = 'status-dot online';
         if (!timerInterval) startTimer();
         detectConnectionType();
         startStatsLoop();
@@ -424,14 +445,15 @@
         stopStatsLoop();
         if (!fallbackActive) {
           connectionStatusText.textContent = 'Соединение нестабильно, восстановление...';
-          setScreenOnlineDot(false);
+          topStatusDot.className = 'status-dot offline';
         }
+        // Faster recovery (5s instead of 15s)
         scheduleRetry(5000);
       } else if (state === 'failed') {
         stopStatsLoop();
         if (!fallbackActive) {
           connectionStatusText.textContent = 'Переподключение через TURN...';
-          setScreenOnlineDot(false);
+          topStatusDot.className = 'status-dot offline';
         }
         scheduleRetry(2000);
       }
@@ -451,9 +473,10 @@
         data: { type: answer.type, sdp: answer.sdp },
         timestamp: firebase.database.ServerValue.TIMESTAMP
       });
-      console.log('[WebRTC-Screen] Answer sent');
+      console.log('[WebRTC] Answer sent');
     } catch (e) {
-      console.error('[WebRTC-Screen] handleOffer error:', e);
+      console.error('[WebRTC] handleOffer error:', e);
+      reportTelemetry('error', 'handle-offer-failed', e && e.message ? e.message : String(e));
       scheduleRetry(3000);
     }
   }
@@ -512,6 +535,8 @@
       if (!fallbackActive) {
         connectionStatusText.textContent = label;
       }
+      console.log('[WebRTC] Connected via:', candidateType, relayServer, protocol);
+      reportTelemetry('info', 'webrtc-connected', candidateType + ' ' + protocol + ' ' + relayServer);
     } catch (e) {
       baseRouteLabel = 'Трансляция активна';
       if (!fallbackActive) connectionStatusText.textContent = baseRouteLabel;
@@ -564,27 +589,28 @@
     }
   }
 
-  // === Hints (Screen Tab only) ===
+  // === Hints ===
   function sendHint() {
-    if (window.MentorActiveTab !== 'screen') return;
     if (!currentStudentId) return;
     const text = hintInput.value.trim();
     if (!text) return;
 
     const hint = { text: text, timestamp: Date.now(), id: 'hint-' + Date.now() };
 
-    db.ref('messages/to_student/' + currentStudentId).push({
+    const hintRef = db.ref('messages/to_student/' + currentStudentId).push({
       type: 'new-hint',
       data: hint,
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
+    // Auto-expire unread hint in Firebase after 45s so old answers never replay later
+    setTimeout(() => { hintRef.remove().catch(() => {}); }, 45000);
 
-    addHintToList(hint, 'Экран');
+    addHintToList(hint);
     hintInput.value = '';
     hintInput.focus();
   }
 
-  function addHintToList(hint, targetTag) {
+  function addHintToList(hint) {
     sentHintsCount++;
     hintCount.textContent = `${sentHintsCount} отправлено`;
 
@@ -597,18 +623,17 @@
 
     bubble.innerHTML = `
       <div style="padding-right: 20px;">${escapeHtml(hint.text)}</div>
-      <div class="hint-time">${timeStr} · ${escapeHtml(targetTag)}</div>
+      <div class="hint-time">${timeStr}</div>
       <button class="hint-delete-btn" style="position: absolute; top: 4px; right: 4px; background: none; border: none; color: #ff6b6b; cursor: pointer; font-size: 12px; padding: 2px;">✕</button>
     `;
 
     bubble.querySelector('.hint-delete-btn').addEventListener('click', () => {
-      if (currentStudentId) {
-        db.ref('messages/to_student/' + currentStudentId).push({
-          type: 'delete-hint',
-          data: hint.id,
-          timestamp: firebase.database.ServerValue.TIMESTAMP
-        });
-      }
+      const delRef = db.ref('messages/to_student/' + currentStudentId).push({
+        type: 'delete-hint',
+        data: hint.id,
+        timestamp: firebase.database.ServerValue.TIMESTAMP
+      });
+      setTimeout(() => { delRef.remove().catch(() => {}); }, 15000);
       bubble.style.animation = 'fadeOut 0.25s ease forwards';
       setTimeout(() => bubble.remove(), 250);
     });
@@ -645,15 +670,6 @@
       setTimeout(() => toast.remove(), 300);
     }, 3000);
   }
-
-  window.MentorSharedUI = {
-    incrementHintsCount: () => {
-      sentHintsCount++;
-      hintCount.textContent = `${sentHintsCount} отправлено`;
-    },
-    showToast: showToast,
-    escapeHtml: escapeHtml
-  };
 
   init();
 })();

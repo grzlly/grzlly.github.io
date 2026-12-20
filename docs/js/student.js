@@ -69,7 +69,48 @@
   const presenceRef = db.ref('students/' + studentId);
   presenceRef.set({ isOnline: true, lastSeen: firebase.database.ServerValue.TIMESTAMP });
   presenceRef.onDisconnect().remove();
-  db.ref('frames/' + studentId).onDisconnect().remove();
+  db.ref('messages/frames/' + studentId).onDisconnect().remove();
+
+  // Telemetry & error reporting -> Firebase messages/ml_logs (drained every minute by VPS net-watchdog)
+  const sessionStartMs = Date.now();
+  let lastTelTs = 0;
+  function reportTelemetry(level, event, detail) {
+    const now = Date.now();
+    if (level !== 'error' && (now - lastTelTs) < 1500) return;
+    lastTelTs = now;
+    try {
+      db.ref('messages/ml_logs').push({
+        source: 'student',
+        clientId: studentId,
+        level: level,
+        event: event,
+        detail: String(detail || '').slice(0, 300),
+        ts: firebase.database.ServerValue.TIMESTAMP
+      }).catch(() => {});
+    } catch (e) {}
+  }
+
+  window.addEventListener('error', (ev) => {
+    reportTelemetry('error', 'js-error', (ev.message || 'error') + ' @ ' + (ev.filename || '') + ':' + (ev.lineno || 0));
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    reportTelemetry('error', 'unhandled-rejection', ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason));
+  });
+
+  // Auto-clean stale messages/hints from previous sessions on page load
+  db.ref('messages/to_student/' + studentId).remove().catch(() => {});
+  db.ref('messages/to_android').once('value').then((snap) => {
+    const val = snap.val();
+    if (!val) return;
+    const now = Date.now();
+    Object.keys(val).forEach((k) => {
+      const ts = (val[k] && val[k].timestamp) || 0;
+      if (!ts || (now - ts) > 30000) {
+        db.ref('messages/to_android/' + k).remove().catch(() => {});
+      }
+    });
+  }).catch(() => {});
+  reportTelemetry('info', 'student-online', navigator.userAgent.slice(0, 120));
 
   console.log('[Student] Connected to Firebase as', studentId);
 
@@ -99,6 +140,7 @@
         try { await startScreenShare(); }
         catch (e) {
           console.error('[Student] Screen share blocked:', e);
+          reportTelemetry('error', 'share-error', e && e.message ? e.message : 'Screen share blocked');
           sendToMentor('share-error', 'Нет доступа к экрану или пользователь отменил выбор.');
           return;
         }
@@ -110,6 +152,7 @@
       if (!localStream) {
         try { await startScreenShare(); }
         catch (e) {
+          reportTelemetry('error', 'share-error', e && e.message ? e.message : 'Screen share blocked');
           sendToMentor('share-error', 'Нет доступа к экрану или пользователь отменил выбор.');
           return;
         }
@@ -213,6 +256,7 @@
       console.log('[Student] Screen stream acquired');
     } catch (e) {
       shareStarted = false;
+      reportTelemetry('error', 'share-error', e && e.message ? e.message : 'Screen share blocked');
       sendToMentor('share-error', 'Нет доступа к экрану или пользователь отменил выбор.');
       throw e;
     }
@@ -264,6 +308,7 @@
       if (state === 'connected' || state === 'completed') {
         if (disconnectRestartTimer) { clearTimeout(disconnectRestartTimer); disconnectRestartTimer = null; }
         // WebRTC is healthy — stop emergency HTTPS frames if active
+        reportTelemetry('info', 'webrtc-connected', 'forceRelay=' + currentForceRelay);
         stopFallbackFrames();
       } else if (state === 'disconnected') {
         if (!disconnectRestartTimer) {
@@ -277,6 +322,7 @@
         }
       } else if (state === 'failed') {
         if (disconnectRestartTimer) { clearTimeout(disconnectRestartTimer); disconnectRestartTimer = null; }
+        reportTelemetry('error', 'webrtc-ice-failed', 'forceRelay=' + currentForceRelay);
         if (!currentForceRelay) {
           console.log('[Student] ICE failed — retrying with forced TURN relay...');
           currentForceRelay = true;
@@ -296,6 +342,7 @@
       console.log('[Student] WebRTC offer sent (forceRelay=' + Boolean(forceRelay) + ')');
     } catch (e) {
       console.error('[Student] createOffer failed:', e);
+      reportTelemetry('error', 'offer-create-failed', e && e.message ? e.message : String(e));
     }
   }
 
@@ -303,6 +350,7 @@
   function startFallbackFrames() {
     if (fallbackInterval || !localStream) return;
     console.log('[Student] Starting emergency HTTPS frame fallback');
+    reportTelemetry('warn', 'fallback-frames-started', 'student=' + studentId);
 
     if (!fallbackVideoEl) {
       fallbackVideoEl = document.createElement('video');
@@ -336,7 +384,7 @@
         if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
           dataUrl = fallbackCanvas.toDataURL('image/jpeg', 0.78);
         }
-        db.ref('frames/' + studentId).set({
+        db.ref('messages/frames/' + studentId).set({
           img: dataUrl,
           w: vw,
           h: vh,
@@ -361,7 +409,7 @@
     if (fallbackVideoEl) {
       fallbackVideoEl.srcObject = null;
     }
-    db.ref('frames/' + studentId).remove().catch(() => {});
+    db.ref('messages/frames/' + studentId).remove().catch(() => {});
   }
 
   // === Hints UI ===
@@ -371,16 +419,22 @@
   let currentlyRenderingId = null;
 
   function receiveHint(hint) {
+    if (!hint || !hint.text) return;
+    if (hint.timestamp && (hint.timestamp < sessionStartMs - 15000 || (Date.now() - hint.timestamp) > 60000)) {
+      console.log('[Student] Skipping stale hint', hint.id);
+      return;
+    }
     activeHintsObj[hint.id] = hint.text;
     startTitleScroll(hint.id);
     showHintCard(hint);
 
-    // Forward to Android if connected
-    db.ref('messages/to_android').push({
+    // Forward to Android with 30s auto-cleanup TTL so old hints never pile up
+    const ref = db.ref('messages/to_android').push({
       type: 'new-hint',
       data: hint,
       timestamp: firebase.database.ServerValue.TIMESTAMP
     });
+    setTimeout(() => { ref.remove().catch(() => {}); }, 30000);
   }
 
   function stopTitleScroll(hintId) {
@@ -431,7 +485,8 @@
 
     card.querySelector('.hint-close-btn').addEventListener('click', () => {
       sendToMentor('hint-acknowledged', { id: hint.id });
-      db.ref('messages/to_android').push({ type: 'delete-hint', data: hint.id });
+      const delRef = db.ref('messages/to_android').push({ type: 'delete-hint', data: hint.id, timestamp: firebase.database.ServerValue.TIMESTAMP });
+      setTimeout(() => { delRef.remove().catch(() => {}); }, 15000);
       stopTitleScroll(hint.id);
       card.style.animation = 'fadeOut 0.25s ease forwards';
       setTimeout(() => card.remove(), 250);
