@@ -53,7 +53,29 @@
   let framesRef = null;
   let currentOfferId = '';
   let forceVp8Fallback = false;
+  let h264FailCount = 0;
+  let h264RetryTimer = null;
   const camMentorId = 'cam_mentor_' + Math.random().toString(36).substr(2, 9);
+
+  function clearH264RetryTimer() {
+    if (h264RetryTimer) {
+      clearTimeout(h264RetryTimer);
+      h264RetryTimer = null;
+    }
+  }
+
+  function scheduleH264Recovery() {
+    clearH264RetryTimer();
+    if (!forceVp8Fallback || h264FailCount >= 3) return;
+    const delayMs = h264FailCount === 1 ? 60000 : 300000;
+    h264RetryTimer = setTimeout(() => {
+      h264RetryTimer = null;
+      if (!currentCamId || fallbackActive || manualFallback) return;
+      forceVp8Fallback = false;
+      reportCamTelemetry('info', 'cam-h264-probe', 'attempt=' + (h264FailCount + 1));
+      requestView(false, true, true);
+    }, delayMs);
+  }
 
   function setActiveTab(tab) {
     window.MentorActiveTab = tab;
@@ -144,7 +166,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261220i',
+        version: '20261220j',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -285,9 +307,12 @@
         if (!currentCamId) return;
         manualFallback = false;
         disableFallbackMode(true);
+        clearH264RetryTimer();
+        forceVp8Fallback = false;
+        h264FailCount = 0;
         connectAttempts = 0;
         requestView(false, true, true);
-        toast('Переподключение камеры (WebRTC)...', 'info');
+        toast('Переподключение камеры (WebRTC H.264)...', 'info');
       });
     }
 
@@ -410,6 +435,9 @@
 
   function handleCamDisconnect() {
     if (retryTimeout) clearTimeout(retryTimeout);
+    clearH264RetryTimer();
+    forceVp8Fallback = false;
+    h264FailCount = 0;
     disableFallbackMode(false);
     setCamOnlineDot(false);
     if (currentCamId) {
@@ -747,14 +775,21 @@
         if (!decodeReported && statsTicks >= 2) {
           decodeReported = true;
           if (framesDecoded === 0 && bytesRx > 50000) {
-            reportCamTelemetry('error', 'cam-decode-zero', `codec=${codecName || '?'} dec=${decoderImpl || '?'} bytes=${bytesRx} fallbackVp8=${!forceVp8Fallback}`);
+            reportCamTelemetry('error', 'cam-decode-zero', `codec=${codecName || '?'} dec=${decoderImpl || '?'} bytes=${bytesRx} fallbackVp8=${!forceVp8Fallback} fails=${h264FailCount}`);
             if (!forceVp8Fallback && !/vp8/i.test(codecName || '')) {
               forceVp8Fallback = true;
-              toast('Переключение кодека на VP8 для совместимости...', 'info');
+              h264FailCount++;
+              toast('Временный переход на VP8 (автовозврат на H.264)...', 'info');
               requestView(false, true, true);
             }
           } else if (framesDecoded > 0) {
             reportCamTelemetry('info', 'cam-video-ok', `codec=${codecName || '?'} ${width}x${height}@${fps}fps ${mbps}Mbps`);
+            if (/h264/i.test(codecName || '')) {
+              h264FailCount = 0;
+              clearH264RetryTimer();
+            } else if (forceVp8Fallback) {
+              scheduleH264Recovery();
+            }
           }
         }
         const parts = [baseRouteLabel];
