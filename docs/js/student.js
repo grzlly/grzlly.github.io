@@ -211,10 +211,8 @@
   });
 
   function sendToMentor(type, data) {
-    const path = currentMentorId
-      ? 'messages/to_mentor/' + currentMentorId
-      : 'messages/to_mentor';
-    db.ref(path).push({
+    if (!currentMentorId) return;
+    db.ref('messages/to_mentor/' + currentMentorId).push({
       studentId: studentId,
       type: type,
       data: data,

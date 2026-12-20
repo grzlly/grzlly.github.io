@@ -80,7 +80,7 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.3";
+    private static final String APP_VERSION = "2.4";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private String activeMentorId;
@@ -335,14 +335,26 @@ public class MentorService extends Service {
                     if (jsonString != null && !jsonString.equals("null") && jsonString.startsWith("{")) {
                         JSONObject root = new JSONObject(jsonString);
                         Iterator<String> keys = root.keys();
+                        JSONObject latestRequestView = null;
+                        long latestRequestViewTs = -1L;
                         while (keys.hasNext()) {
                             String msgId = keys.next();
                             if (!processedMsgIds.add("s:" + msgId)) continue;
                             JSONObject msg = root.optJSONObject(msgId);
                             deleteUrlSync(FIREBASE_URL + "/messages/to_student/" + studentId + "/" + msgId + ".json");
-                            if (msg != null) {
+                            if (msg == null) continue;
+                            if ("mentor-request-view".equals(msg.optString("type", ""))) {
+                                long ts = msg.optLong("timestamp", 0L);
+                                if (latestRequestView == null || ts >= latestRequestViewTs) {
+                                    latestRequestView = msg;
+                                    latestRequestViewTs = ts;
+                                }
+                            } else {
                                 handleStudentSignal(msg);
                             }
+                        }
+                        if (latestRequestView != null) {
+                            handleStudentSignal(latestRequestView);
                         }
                         if (processedMsgIds.size() > 500) processedMsgIds.clear();
                     }

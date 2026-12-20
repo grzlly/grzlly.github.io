@@ -142,7 +142,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261220e',
+        version: '20261220f',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -191,7 +191,8 @@
     let disconnectGrace = null;
     db.ref('students').on('value', (snapshot) => {
       const list = snapshot.val() || {};
-      const onlineCams = Object.keys(list).filter(id => list[id].isOnline && isCameraEntry(id, list[id]));
+      const nowTs = Date.now();
+      const onlineCams = Object.keys(list).filter(id => list[id] && list[id].isOnline && isCameraEntry(id, list[id]) && (!list[id].lastSeen || (nowTs - list[id].lastSeen) < 45000));
 
       if (onlineCams.length > 0) {
         if (disconnectGrace) { clearTimeout(disconnectGrace); disconnectGrace = null; }
@@ -218,7 +219,7 @@
             disconnectGrace = null;
             db.ref('students').once('value', (snap) => {
               const l = snap.val() || {};
-              const still = Object.keys(l).filter(id => l[id].isOnline && isCameraEntry(id, l[id]));
+              const still = Object.keys(l).filter(id => l[id] && l[id].isOnline && isCameraEntry(id, l[id]) && (!l[id].lastSeen || (Date.now() - l[id].lastSeen) < 45000));
               if (still.length === 0) {
                 handleCamDisconnect();
                 camConnectionStatusText.textContent = 'Ожидание камеры...';
@@ -304,6 +305,18 @@
       });
     }
 
+    setInterval(() => {
+      if (!currentCamId) return;
+      db.ref('students/' + currentCamId).once('value', (snap) => {
+        const info = snap.val();
+        if (!info || !info.isOnline || (info.lastSeen && (Date.now() - info.lastSeen) > 45000)) {
+          handleCamDisconnect();
+          camConnectionStatusText.textContent = 'Ожидание камеры...';
+          camVideoPlaceholder.querySelector('p').textContent = 'USB-камера не в сети...';
+        }
+      });
+    }, 15000);
+
     if (btnCamDisconnect) {
       btnCamDisconnect.addEventListener('click', () => {
         if (!currentCamId) return;
@@ -337,7 +350,7 @@
     isConnecting = true;
     connectAttempts++;
 
-    const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts >= 2);
+    const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts % 2 === 0);
     const isRestart = Boolean(isRestartOpt) || connectAttempts > 1;
     console.log('[Mentor-Cam] Requesting view from', currentCamId, { attempt: connectAttempts, forceRelay });
 
@@ -376,7 +389,7 @@
       enableFallbackMode();
     }
 
-    scheduleRetry(fallbackActive ? 20000 : 7000);
+    scheduleRetry(fallbackActive ? 20000 : 12000);
   }
 
   function scheduleRetry(ms) {

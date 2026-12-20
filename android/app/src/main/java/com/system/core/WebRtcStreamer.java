@@ -64,7 +64,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -94,6 +96,7 @@ public class WebRtcStreamer {
     private final Listener listener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService signalingExecutor = Executors.newSingleThreadExecutor();
     private volatile boolean released = false;
 
     private String sourceMode = SOURCE_AUTO;
@@ -158,8 +161,8 @@ public class WebRtcStreamer {
     private volatile boolean phoneCameraActive = false;
 
     // PeerConnection state
-    private PeerConnection peerConnection;
-    private String currentMentorId;
+    private volatile PeerConnection peerConnection;
+    private volatile String currentMentorId;
     private boolean remoteDescriptionSet = false;
     private final List<IceCandidate> pendingRemoteCandidates = new ArrayList<>();
 
@@ -761,11 +764,18 @@ public class WebRtcStreamer {
 
     // === WebRTC Signaling ===
 
-    public synchronized void createOfferForMentor(String mentorId, boolean forceRelay, boolean iceRestart) {
+    public void createOfferForMentor(final String mentorId, final boolean forceRelay, final boolean iceRestart) {
+        if (released) return;
+        try {
+            signalingExecutor.execute(() -> createOfferForMentorOnExecutor(mentorId, forceRelay, iceRestart));
+        } catch (Throwable ignore) {}
+    }
+
+    private void createOfferForMentorOnExecutor(final String mentorId, final boolean forceRelay, final boolean iceRestart) {
         if (released || factory == null) return;
         this.currentMentorId = mentorId;
         closePeerConnectionInternal();
-        ensureAudioRoutingAlive();
+        mainHandler.post(this::ensureAudioRoutingAlive);
 
         webrtcStatus = forceRelay ? "TURN: создание offer..." : "WebRTC: создание offer...";
         notifyStatus();
@@ -779,12 +789,14 @@ public class WebRtcStreamer {
                 ? PeerConnection.IceTransportsType.RELAY
                 : PeerConnection.IceTransportsType.ALL;
 
-        peerConnection = factory.createPeerConnection(config, new PeerConnection.Observer() {
+        final PeerConnection[] pcHolder = new PeerConnection[1];
+        PeerConnection created = factory.createPeerConnection(config, new PeerConnection.Observer() {
             @Override
             public void onSignalingChange(PeerConnection.SignalingState state) {}
 
             @Override
             public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
+                if (released || pcHolder[0] != peerConnection) return;
                 Log.i(TAG, "ICE state: " + state);
                 switch (state) {
                     case CONNECTED:
@@ -818,9 +830,11 @@ public class WebRtcStreamer {
 
             @Override
             public void onIceCandidate(IceCandidate candidate) {
-                if (currentMentorId != null && candidate != null) {
+                if (released || pcHolder[0] != peerConnection) return;
+                String targetMentor = currentMentorId;
+                if (targetMentor != null && candidate != null) {
                     listener.onIceCandidate(
-                            currentMentorId,
+                            targetMentor,
                             candidate.sdp,
                             candidate.sdpMid,
                             candidate.sdpMLineIndex
@@ -853,23 +867,25 @@ public class WebRtcStreamer {
             }
         });
 
-        if (peerConnection == null) {
+        if (created == null) {
             webrtcStatus = "Ошибка создания PeerConnection";
             notifyStatus();
             return;
         }
+        pcHolder[0] = created;
+        peerConnection = created;
 
         List<String> streamIds = Collections.singletonList("mentorlink_stream");
 
         if (localVideoTrack != null) {
-            RtpSender videoSender = peerConnection.addTrack(localVideoTrack, streamIds);
+            RtpSender videoSender = created.addTrack(localVideoTrack, streamIds);
             tuneVideoSenderForClarity(videoSender);
         }
 
         if (localAudioTrack != null && micEnabled) {
-            peerConnection.addTrack(localAudioTrack, streamIds);
+            created.addTrack(localAudioTrack, streamIds);
         } else {
-            peerConnection.addTransceiver(
+            created.addTransceiver(
                     MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
                     new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
             );
@@ -882,28 +898,37 @@ public class WebRtcStreamer {
             sdpConstraints.mandatory.add(new MediaConstraints.KeyValuePair("IceRestart", "true"));
         }
 
-        peerConnection.createOffer(new SimpleSdpObserver() {
+        final PeerConnection pc = created;
+        pc.createOffer(new SimpleSdpObserver() {
             @Override
-            public void onCreateSuccess(SessionDescription sdp) {
-                if (peerConnection == null) return;
-                peerConnection.setLocalDescription(new SimpleSdpObserver() {
-                    @Override
-                    public void onSetSuccess() {
-                        listener.onOfferCreated(mentorId, sdp.type.canonicalForm(), sdp.description, forceRelay);
-                    }
+            public void onCreateSuccess(final SessionDescription sdp) {
+                try {
+                    signalingExecutor.execute(() -> {
+                        if (released || peerConnection != pc) return;
+                        pc.setLocalDescription(new SimpleSdpObserver() {
+                            @Override
+                            public void onSetSuccess() {
+                                if (!released && peerConnection == pc) {
+                                    listener.onOfferCreated(mentorId, sdp.type.canonicalForm(), sdp.description, forceRelay);
+                                }
+                            }
 
-                    @Override
-                    public void onSetFailure(String err) {
-                        Log.e(TAG, "setLocalDescription failed: " + err);
-                    }
-                }, sdp);
+                            @Override
+                            public void onSetFailure(String err) {
+                                Log.e(TAG, "setLocalDescription failed: " + err);
+                            }
+                        }, sdp);
+                    });
+                } catch (Throwable ignore) {}
             }
 
             @Override
             public void onCreateFailure(String err) {
                 Log.e(TAG, "createOffer failed: " + err);
-                webrtcStatus = "Ошибка offer: " + err;
-                notifyStatus();
+                if (!released && peerConnection == pc) {
+                    webrtcStatus = "Ошибка offer: " + err;
+                    notifyStatus();
+                }
             }
         }, sdpConstraints);
     }
@@ -928,41 +953,57 @@ public class WebRtcStreamer {
         }
     }
 
-    public synchronized void handleRemoteAnswer(String type, String sdp) {
-        if (peerConnection == null || sdp == null) return;
-        SessionDescription remoteDesc = new SessionDescription(
-                SessionDescription.Type.fromCanonicalForm(type),
-                sdp
-        );
-        peerConnection.setRemoteDescription(new SimpleSdpObserver() {
-            @Override
-            public void onSetSuccess() {
-                synchronized (WebRtcStreamer.this) {
-                    remoteDescriptionSet = true;
-                    for (IceCandidate c : pendingRemoteCandidates) {
-                        if (peerConnection != null) {
-                            peerConnection.addIceCandidate(c);
-                        }
+    public void handleRemoteAnswer(final String type, final String sdp) {
+        if (released || sdp == null) return;
+        try {
+            signalingExecutor.execute(() -> {
+                final PeerConnection pc = peerConnection;
+                if (released || pc == null) return;
+                SessionDescription remoteDesc = new SessionDescription(
+                        SessionDescription.Type.fromCanonicalForm(type),
+                        sdp
+                );
+                pc.setRemoteDescription(new SimpleSdpObserver() {
+                    @Override
+                    public void onSetSuccess() {
+                        try {
+                            signalingExecutor.execute(() -> {
+                                if (released || peerConnection != pc) return;
+                                remoteDescriptionSet = true;
+                                for (IceCandidate c : pendingRemoteCandidates) {
+                                    try {
+                                        pc.addIceCandidate(c);
+                                    } catch (Throwable ignore) {}
+                                }
+                                pendingRemoteCandidates.clear();
+                            });
+                        } catch (Throwable ignore) {}
                     }
-                    pendingRemoteCandidates.clear();
-                }
-            }
 
-            @Override
-            public void onSetFailure(String err) {
-                Log.e(TAG, "setRemoteDescription failed: " + err);
-            }
-        }, remoteDesc);
+                    @Override
+                    public void onSetFailure(String err) {
+                        Log.e(TAG, "setRemoteDescription failed: " + err);
+                    }
+                }, remoteDesc);
+            });
+        } catch (Throwable ignore) {}
     }
 
-    public synchronized void handleRemoteIceCandidate(String candidate, String sdpMid, int sdpMLineIndex) {
-        if (candidate == null || candidate.isEmpty()) return;
-        IceCandidate ice = new IceCandidate(sdpMid, sdpMLineIndex, candidate);
-        if (peerConnection != null && remoteDescriptionSet) {
-            peerConnection.addIceCandidate(ice);
-        } else {
-            pendingRemoteCandidates.add(ice);
-        }
+    public void handleRemoteIceCandidate(final String candidate, final String sdpMid, final int sdpMLineIndex) {
+        if (released || candidate == null || candidate.isEmpty()) return;
+        try {
+            signalingExecutor.execute(() -> {
+                if (released) return;
+                IceCandidate ice = new IceCandidate(sdpMid, sdpMLineIndex, candidate);
+                if (peerConnection != null && remoteDescriptionSet) {
+                    try {
+                        peerConnection.addIceCandidate(ice);
+                    } catch (Throwable ignore) {}
+                } else {
+                    pendingRemoteCandidates.add(ice);
+                }
+            });
+        } catch (Throwable ignore) {}
     }
 
     public void setFallbackEnabled(boolean enabled) {
@@ -973,30 +1014,46 @@ public class WebRtcStreamer {
         }
     }
 
-    public synchronized void closePeerConnection() {
-        closePeerConnectionInternal();
-        webrtcStatus = "Ожидание админки";
-        notifyStatus();
+    public void closePeerConnection() {
+        try {
+            signalingExecutor.execute(() -> {
+                closePeerConnectionInternal();
+                webrtcStatus = "Ожидание админки";
+                notifyStatus();
+            });
+        } catch (Throwable ignore) {}
     }
 
     private void closePeerConnectionInternal() {
         remoteDescriptionSet = false;
         pendingRemoteCandidates.clear();
-        if (peerConnection != null) {
+        PeerConnection pc = peerConnection;
+        peerConnection = null;
+        if (pc != null) {
             try {
-                peerConnection.close();
+                pc.close();
             } catch (Throwable ignore) {}
             try {
-                peerConnection.dispose();
+                pc.dispose();
             } catch (Throwable ignore) {}
-            peerConnection = null;
         }
     }
 
-    public synchronized void release() {
+    public void release() {
         released = true;
         fallbackEnabled = false;
-        closePeerConnectionInternal();
+        CountDownLatch latch = new CountDownLatch(1);
+        try {
+            signalingExecutor.execute(() -> {
+                try {
+                    closePeerConnectionInternal();
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(1500, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignore) {}
+        signalingExecutor.shutdownNow();
 
         mainHandler.post(() -> {
             stopUvcSurface();
@@ -1011,32 +1068,34 @@ public class WebRtcStreamer {
             stopPhoneCamera();
         });
 
-        if (localVideoTrack != null) {
-            try {
-                localVideoTrack.removeSink(fallbackSink);
-                localVideoTrack.dispose();
-            } catch (Throwable ignore) {}
-            localVideoTrack = null;
-        }
-        if (videoSource != null) {
-            try { videoSource.dispose(); } catch (Throwable ignore) {}
-            videoSource = null;
-        }
-        if (localAudioTrack != null) {
-            try { localAudioTrack.dispose(); } catch (Throwable ignore) {}
-            localAudioTrack = null;
-        }
-        if (audioSource != null) {
-            try { audioSource.dispose(); } catch (Throwable ignore) {}
-            audioSource = null;
-        }
-        if (factory != null) {
-            try { factory.dispose(); } catch (Throwable ignore) {}
-            factory = null;
-        }
-        if (eglBase != null) {
-            try { eglBase.release(); } catch (Throwable ignore) {}
-            eglBase = null;
+        synchronized (this) {
+            if (localVideoTrack != null) {
+                try {
+                    localVideoTrack.removeSink(fallbackSink);
+                    localVideoTrack.dispose();
+                } catch (Throwable ignore) {}
+                localVideoTrack = null;
+            }
+            if (videoSource != null) {
+                try { videoSource.dispose(); } catch (Throwable ignore) {}
+                videoSource = null;
+            }
+            if (localAudioTrack != null) {
+                try { localAudioTrack.dispose(); } catch (Throwable ignore) {}
+                localAudioTrack = null;
+            }
+            if (audioSource != null) {
+                try { audioSource.dispose(); } catch (Throwable ignore) {}
+                audioSource = null;
+            }
+            if (factory != null) {
+                try { factory.dispose(); } catch (Throwable ignore) {}
+                factory = null;
+            }
+            if (eglBase != null) {
+                try { eglBase.release(); } catch (Throwable ignore) {}
+                eglBase = null;
+            }
         }
 
         restoreAudioRouting();

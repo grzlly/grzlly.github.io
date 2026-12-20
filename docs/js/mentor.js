@@ -98,7 +98,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-screen',
         clientId: mentorId,
-        version: '20261220e',
+        version: '20261220f',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -261,7 +261,7 @@
     isConnecting = true;
     connectAttempts++;
 
-    const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts >= 2);
+    const forceRelay = typeof forceRelayOpt === 'boolean' ? forceRelayOpt : (connectAttempts % 2 === 0);
     const isRestart = Boolean(isRestartOpt) || connectAttempts > 1;
     console.log('[Mentor-Screen] Requesting view from', currentStudentId, { attempt: connectAttempts, forceRelay });
 
@@ -300,7 +300,7 @@
       enableFallbackMode();
     }
 
-    scheduleRetry(fallbackActive ? 20000 : 7000);
+    scheduleRetry(fallbackActive ? 20000 : 12000);
   }
 
   function scheduleRetry(ms) {
