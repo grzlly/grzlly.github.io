@@ -94,6 +94,7 @@ public class WebRtcStreamer {
     private final Listener listener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean released = false;
 
     private String sourceMode = SOURCE_AUTO;
     private boolean micEnabled = true;
@@ -109,7 +110,7 @@ public class WebRtcStreamer {
     private AudioFocusRequest audioFocusRequest;
     private boolean audioReceiverRegistered = false;
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
-        if (!released && (focusChange == AudioManager.AUDIOFOCUS_GAIN
+        if (!this.released && (focusChange == AudioManager.AUDIOFOCUS_GAIN
                 || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) {
             mainHandler.postDelayed(this::ensureAudioRoutingAlive, 350);
         }
@@ -171,8 +172,6 @@ public class WebRtcStreamer {
     private volatile String cameraStatus = "Инициализация камеры...";
     private volatile String webrtcStatus = "Ожидание админки";
     private volatile String audioStatus = "Аудио: выкл";
-
-    private volatile boolean released = false;
 
     private final VideoSink fallbackSink = new VideoSink() {
         @Override
