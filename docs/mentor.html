@@ -360,7 +360,7 @@
         <img id="fallbackImage" alt="Резервный кадр экрана" />
       </div>
 
-      <!-- TAB 2: Android USB Camera + AI Auto-Horizon + Auto-Text AI (Swin2SR x2 + BSRGAN x4 + WebGL2 Pro) -->
+      <!-- TAB 2: Android USB Camera + AI Auto-Horizon + Clean GPU Text Clarity -->
       <div class="video-area" id="camVideoArea" style="display: none;">
         <div class="video-placeholder" id="camVideoPlaceholder">
           <span class="icon">📷</span>
@@ -385,12 +385,11 @@
           <span class="angle-pill" id="horizonAngleBadge">+0.0°</span>
           <span class="ai-status-mini" id="horizonStatusText"></span>
           <button class="btn btn-secondary" id="btnHorizonLock" title="Зафиксировать текущий угол">🔓 Фикс</button>
-          <select id="enhanceModeSelect" title="Автоматическая коррекция чёткости текста на GPU/RTX">
-            <option value="ai" selected>✨ Авто-текст AI (Swin2SR ×2)</option>
-            <option value="bsrgan">🔥 Ультра-деблюр AI (BSRGAN ×4)</option>
-            <option value="doc">📖 Документ (Макс. контраст 60fps)</option>
-            <option value="webgl">⚡ Авто-текст Pro (WebGL2 60fps)</option>
+          <select id="enhanceModeSelect" title="Обработка чёткости текста на GPU">
+            <option value="webgl" selected>⚡ Чёткий текст (WebGL2 60fps)</option>
             <option value="off">Качество: Оригинал (для VSR)</option>
+            <option value="doc">📖 Документ (Контраст 60fps)</option>
+            <option value="ai">🔬 AI Апскейл ×2 (Swin2SR, статика)</option>
           </select>
           <span class="ai-status-mini" id="enhanceStatusText"></span>
           <button class="btn btn-secondary" id="btnZoomReset" title="Сбросить масштаб (колёсико — зум)">🔍 1.0×</button>
@@ -430,9 +429,9 @@
 
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
-  <script src="/js/horizon.js?v=20261220m"></script>
-  <script src="/js/text_enhance.js?v=20261220m"></script>
-  <script src="/js/mentor.js?v=20261220m"></script>
-  <script src="/js/cam_mentor.js?v=20261220m"></script>
+  <script src="/js/horizon.js?v=20261220n"></script>
+  <script src="/js/text_enhance.js?v=20261220n"></script>
+  <script src="/js/mentor.js?v=20261220n"></script>
+  <script src="/js/cam_mentor.js?v=20261220n"></script>
 </body>
 </html>

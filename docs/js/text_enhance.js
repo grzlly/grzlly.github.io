@@ -1,13 +1,9 @@
 /**
- * MentorLink — 2026 Pro GPU + Neural Text Enhancement Engine
- * - 60fps WebGL2 Pipeline:
- *     1) Multi-frame temporal noise averaging (static SNR boost, instant motion reset)
- *     2) YCbCr chroma denoise (eliminates LCD rainbow moire & MJPEG 4:2:0 color bleed)
- *     3) Local Adaptive Retinex Contrast (prevents dark-room monitor blowouts, boosts faint letters)
- *     4) Edge-guided AMD FidelityFX CAS + Document High-Contrast mode
- * - Neural Super-Resolution (WebGPU / WASM, serialized via window.MentorOrtRun):
- *     - Fast mode: Swin2SR Lightweight x2 (7.7 MB) with Text-Density & Zoom-ROI tile priority
- *     - Ultra Deblur mode: Swin2SR Real-World BSRGAN x4 (50 MB) trained on optical blur + JPEG/H.264 degradation
+ * MentorLink — Clean GPU Text Clarity Engine (Zero-Artifact WebGL2 60fps + Optional Raw-Input Swin2SR x2)
+ * - Default ('webgl'): delicate AMD FidelityFX CAS (0.45) + gentle micro-noise denoise (no trails, no halos, no chroma smear)
+ * - 'off': 100% raw native <video> (for NVIDIA RTX VSR / untouched stream)
+ * - 'doc': clean high-contrast document mode for faded text on paper/screens
+ * - 'ai': opt-in Swin2SR x2 fed strictly from RAW unsharpened video frames (100% native pixels, swaps only when complete & static)
  */
 (function () {
   'use strict';
@@ -15,7 +11,6 @@
   const ORT_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js';
   const ORT_WASM_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
   const SWIN2SR_X2_URL = 'https://huggingface.co/Xenova/swin2SR-lightweight-x2-64/resolve/main/onnx/model.onnx';
-  const BSRGAN_X4_URL = 'https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/resolve/main/onnx/model.onnx';
   const MODEL_CACHE_NAME = 'mentorlink-ai-models-v1';
 
   const camVideoArea = document.getElementById('camVideoArea');
@@ -27,7 +22,7 @@
 
   if (!camEnhanceCanvas) return;
 
-  let enhanceMode = enhanceModeSelect ? enhanceModeSelect.value : 'ai';
+  let enhanceMode = enhanceModeSelect ? enhanceModeSelect.value : 'webgl';
 
   const dispCtx = camEnhanceCanvas.getContext('2d', { alpha: false });
 
@@ -48,23 +43,23 @@
   let sceneStillSinceTs = 0;
   let sceneMotionScore = 1.0;
 
-  let autoBlack = 0.02;
-  let autoWhite = 0.98;
-  let autoGamma = 1.0;
+  let autoBlack = 0.0;
+  let autoWhite = 1.0;
 
-  // Two neural sessions: 'ai' (Swin2SR x2) and 'bsrgan' (Real-World BSRGAN x4)
-  const sessions = { ai: null, bsrgan: null };
-  const providers = { ai: '', bsrgan: '' };
-  const loadingFlags = { ai: false, bsrgan: false };
-  const failedFlags = { ai: false, bsrgan: false };
+  // Optional Swin2SR x2 session (strictly opt-in, fed from RAW video, never pre-sharpened)
+  let swinSession = null;
+  let swinProvider = '';
+  let swinLoading = false;
+  let swinFailed = false;
 
   let aiWorking = false;
   let aiResultCanvas = document.createElement('canvas');
   let aiResultCtx = aiResultCanvas.getContext('2d', { alpha: false });
+  let aiWorkCanvas = document.createElement('canvas');
+  let aiWorkCtx = aiWorkCanvas.getContext('2d', { alpha: false });
   let aiResultValid = false;
   let aiResultSrcW = 0;
   let aiResultSrcH = 0;
-  let aiResultMode = '';
   let aiGenerationId = 0;
   let lastAiCompletedTs = 0;
 
@@ -145,7 +140,7 @@
         if (done) break;
         chunks.push(value);
         received += value.length;
-        setStatus(`${label}: ${Math.round((received / total) * 100)}% (${(received / 1048576).toFixed(1)} МБ)`);
+        setStatus(`${label}: ${Math.round((received / total) * 100)}%`);
       }
       const combined = new Uint8Array(received);
       let off = 0;
@@ -171,41 +166,37 @@
     return window.MentorOrtRun ? window.MentorOrtRun(fn) : fn();
   }
 
-  async function ensureNeuralSession(modeKey) {
-    if (sessions[modeKey]) return sessions[modeKey];
-    if (loadingFlags[modeKey] || failedFlags[modeKey]) return null;
-    loadingFlags[modeKey] = true;
-    const isBsrgan = (modeKey === 'bsrgan');
-    const url = isBsrgan ? BSRGAN_X4_URL : SWIN2SR_X2_URL;
-    const label = isBsrgan ? 'BSRGAN ×4 (50МБ)' : 'Swin2SR ×2';
+  async function ensureSwinSession() {
+    if (swinSession) return swinSession;
+    if (swinLoading || swinFailed) return null;
+    swinLoading = true;
     try {
       const ort = await loadOrt();
-      const buf = await fetchCachedModel(url, label);
-      setStatus(`${label}: запуск GPU...`);
-      const hasWebGpu = ('gpu' in navigator);
-      if (hasWebGpu) {
+      const buf = await fetchCachedModel(SWIN2SR_X2_URL, 'Swin2SR ×2');
+      setStatus('Swin2SR: запуск GPU...');
+      if ('gpu' in navigator) {
         try {
-          sessions[modeKey] = await runOrtSerialized(() => ort.InferenceSession.create(buf, {
+          swinSession = await runOrtSerialized(() => ort.InferenceSession.create(buf, {
             executionProviders: ['webgpu', 'wasm']
           }));
-          providers[modeKey] = 'GPU WebGPU';
-          setStatus(isBsrgan ? 'BSRGAN ×4 (WebGPU)' : 'AI ×2 (WebGPU)');
-          return sessions[modeKey];
+          swinProvider = 'WebGPU';
+          setStatus('AI ×2 готов (WebGPU)');
+          return swinSession;
         } catch (gpuErr) {
-          console.warn('[TextEnhance] WebGPU init fallback to WASM:', gpuErr);
+          console.warn('[TextEnhance] WebGPU fallback to WASM:', gpuErr);
         }
       }
-      sessions[modeKey] = await runOrtSerialized(() => ort.InferenceSession.create(buf, { executionProviders: ['wasm'] }));
-      providers[modeKey] = 'WASM';
-      setStatus(isBsrgan ? 'BSRGAN ×4 (CPU)' : 'AI ×2 (CPU)');
-      return sessions[modeKey];
+      swinSession = await runOrtSerialized(() => ort.InferenceSession.create(buf, { executionProviders: ['wasm'] }));
+      swinProvider = 'CPU';
+      setStatus('AI ×2 готов (CPU)');
+      return swinSession;
     } catch (err) {
-      console.error('[TextEnhance] Neural model load failed:', modeKey, err);
-      failedFlags[modeKey] = true;
-      setStatus('WebGL2 Pro (60fps)');
+      console.error('[TextEnhance] Swin2SR load failed:', err);
+      swinFailed = true;
+      setStatus('WebGL2 60fps');
       return null;
     } finally {
-      loadingFlags[modeKey] = false;
+      swinLoading = false;
     }
   }
 
@@ -223,57 +214,31 @@
     }
   `;
 
-  // Pass 1: Temporal Multi-Frame Averaging + YCbCr Chroma Denoise (kills cheap CMOS grain & LCD rainbow moire)
+  // Pass 1: Light zero-trail temporal micro-denoise (preserves full color & ClearType subpixels!)
   const FS_DENOISE = `#version 300 es
     precision highp float;
     in vec2 vUv;
     uniform sampler2D uCurr;
     uniform sampler2D uPrev;
-    uniform vec2 uTexel;
     uniform float uHasPrev;
     out vec4 outColor;
-
-    vec3 rgb2ycbcr(vec3 c) {
-      float y  =  0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-      float cb = -0.169 * c.r - 0.331 * c.g + 0.500 * c.b;
-      float cr =  0.500 * c.r - 0.419 * c.g - 0.081 * c.b;
-      return vec3(y, cb, cr);
-    }
-
-    vec3 ycbcr2rgb(vec3 ycc) {
-      float r = ycc.x + 1.402 * ycc.z;
-      float g = ycc.x - 0.344136 * ycc.y - 0.714136 * ycc.z;
-      float b = ycc.x + 1.772 * ycc.y;
-      return clamp(vec3(r, g, b), 0.0, 1.0);
-    }
 
     void main() {
       vec2 uvFlip = vec2(vUv.x, 1.0 - vUv.y);
       vec3 c = texture(uCurr, vUv).rgb;
-
-      // Soft chroma-only blur across 5-tap cross to suppress LCD subpixel rainbow / MJPEG color blotches
-      vec3 cL = texture(uCurr, vUv + vec2(-uTexel.x * 1.5, 0.0)).rgb;
-      vec3 cR = texture(uCurr, vUv + vec2( uTexel.x * 1.5, 0.0)).rgb;
-      vec3 cU = texture(uCurr, vUv + vec2(0.0, -uTexel.y * 1.5)).rgb;
-      vec3 cD = texture(uCurr, vUv + vec2(0.0,  uTexel.y * 1.5)).rgb;
-      vec3 ycc0 = rgb2ycbcr(c);
-      vec2 avgChroma = (ycc0.yz * 2.0 + rgb2ycbcr(cL).yz + rgb2ycbcr(cR).yz + rgb2ycbcr(cU).yz + rgb2ycbcr(cD).yz) / 6.0;
-      vec3 chromaClean = ycbcr2rgb(vec3(ycc0.x, mix(ycc0.yz, avgChroma, 0.65)));
-
       if (uHasPrev < 0.5) {
-        outColor = vec4(chromaClean, 1.0);
+        outColor = vec4(c, 1.0);
         return;
       }
       vec3 p = texture(uPrev, uvFlip).rgb;
-      float diff = length(chromaClean - p);
-      // Strong static noise averaging (~6-7 frames SNR boost), instant snap on motion
-      float alpha = mix(0.16, 1.0, smoothstep(0.028, 0.11, diff));
-      vec3 blended = mix(p, chromaClean, alpha);
-      outColor = vec4(blended, 1.0);
+      float diff = length(c - p);
+      // Only gently smooth tiny static CMOS speckle (< 0.04); zero trails on any motion
+      float alpha = mix(0.62, 1.0, smoothstep(0.012, 0.045, diff));
+      outColor = vec4(mix(p, c, alpha), 1.0);
     }
   `;
 
-  // Pass 2: Local Adaptive Retinex Illumination + Edge-Guided FidelityFX CAS + Document Mode
+  // Pass 2: Delicate Halo-Free AMD FidelityFX CAS + Safe Levels (zero Retinex glow, zero letter distortion)
   const FS_CAS = `#version 300 es
     precision highp float;
     in vec2 vUv;
@@ -281,66 +246,31 @@
     uniform vec2 uTexel;
     uniform float uBlack;
     uniform float uWhite;
-    uniform float uGamma;
     uniform float uSharpness;
     uniform float uDocMode;
     out vec4 outColor;
 
-    float luma(vec3 c) {
-      return dot(c, vec3(0.299, 0.587, 0.114));
-    }
-
-    vec3 applyTone(vec3 rgb, float localMean) {
-      float span = max(0.32, uWhite - uBlack);
-      vec3 norm = clamp((rgb - vec3(uBlack)) / span, 0.0, 1.0);
-      norm = pow(norm, vec3(uGamma));
-
-      // Local Retinex contrast around normalized neighborhood mean: makes faint text pop without clipping bright monitors
-      float normMean = pow(clamp((localMean - uBlack) / span, 0.0, 1.0), uGamma);
-      float y = luma(norm);
-      float localDetail = y - normMean;
-      float boost = mix(0.38, 1.15, uDocMode);
-      float targetY = clamp(y + localDetail * boost, 0.0, 1.0);
-
-      // Gentle highlight protection so white screens stay readable
-      targetY = mix(targetY, targetY * targetY * (3.0 - 2.0 * targetY), mix(0.14, 0.35, uDocMode));
-
-      float ratio = (y > 0.002) ? (targetY / y) : 1.0;
-      vec3 outRgb = clamp(norm * ratio, 0.0, 1.0);
-
+    vec3 applyTone(vec3 rgb) {
+      float span = max(0.70, uWhite - uBlack);
+      vec3 c = clamp((rgb - vec3(uBlack)) / span, 0.0, 1.0);
       if (uDocMode > 0.5) {
-        // Document clarity: slight desaturation + ink/background separation
-        float oy = luma(outRgb);
-        outRgb = mix(outRgb, vec3(oy), 0.72);
-        float rel = oy - normMean;
-        float docY = clamp(0.55 + rel * 2.4 + (oy - 0.5) * 0.45, 0.0, 1.0);
-        outRgb = mix(outRgb, vec3(docY), 0.55);
+        float y = dot(c, vec3(0.299, 0.587, 0.114));
+        // Clean S-curve contrast for faded document/screen text without spatial halos
+        float sc = clamp((y - 0.5) * 1.45 + 0.5, 0.0, 1.0);
+        c = mix(c, vec3(sc), 0.78);
       }
-      return outRgb;
+      return c;
     }
 
     void main() {
       vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+      vec3 e = applyTone(texture(uTex, uv).rgb);
+      vec3 b = applyTone(texture(uTex, uv + vec2( 0.0, -uTexel.y)).rgb);
+      vec3 d = applyTone(texture(uTex, uv + vec2(-uTexel.x,  0.0)).rgb);
+      vec3 f = applyTone(texture(uTex, uv + vec2( uTexel.x,  0.0)).rgb);
+      vec3 h = applyTone(texture(uTex, uv + vec2( 0.0,  uTexel.y)).rgb);
 
-      // Wide local illumination estimate (8 taps at +-5px & +-14px)
-      float m = 0.0;
-      m += luma(texture(uTex, uv + vec2(-5.0, -5.0) * uTexel).rgb);
-      m += luma(texture(uTex, uv + vec2( 5.0, -5.0) * uTexel).rgb);
-      m += luma(texture(uTex, uv + vec2(-5.0,  5.0) * uTexel).rgb);
-      m += luma(texture(uTex, uv + vec2( 5.0,  5.0) * uTexel).rgb);
-      m += luma(texture(uTex, uv + vec2(-14.0, 0.0) * uTexel).rgb);
-      m += luma(texture(uTex, uv + vec2( 14.0, 0.0) * uTexel).rgb);
-      m += luma(texture(uTex, uv + vec2(0.0, -14.0) * uTexel).rgb);
-      m += luma(texture(uTex, uv + vec2(0.0,  14.0) * uTexel).rgb);
-      float localMean = m * 0.125;
-
-      vec3 e = applyTone(texture(uTex, uv).rgb, localMean);
-      vec3 b = applyTone(texture(uTex, uv + vec2( 0.0, -uTexel.y)).rgb, localMean);
-      vec3 d = applyTone(texture(uTex, uv + vec2(-uTexel.x,  0.0)).rgb, localMean);
-      vec3 f = applyTone(texture(uTex, uv + vec2( uTexel.x,  0.0)).rgb, localMean);
-      vec3 h = applyTone(texture(uTex, uv + vec2( 0.0,  uTexel.y)).rgb, localMean);
-
-      // AMD FidelityFX CAS (adaptive edge sharpening without halos)
+      // AMD FidelityFX CAS — strictly bounded by local [min, max] so it CANNOT create halos or fake strokes
       vec3 mn = min(min(min(d, e), min(f, b)), h);
       vec3 mx = max(max(max(d, e), max(f, b)), h);
 
@@ -348,7 +278,7 @@
       vec3 amp = clamp(min(mn, 1.0 - mx) * rcpM, 0.0, 1.0);
       amp = sqrt(amp);
 
-      float peak = -1.0 / mix(8.0, 4.6, uSharpness);
+      float peak = -1.0 / mix(8.0, 5.0, uSharpness);
       vec3 w = amp * peak;
       vec3 rcpW = 1.0 / (1.0 + 4.0 * w);
 
@@ -428,7 +358,7 @@
 
   function updateAutoLevelsAndMotion(mediaEl) {
     const now = performance.now();
-    if (now - lastProbeTs < 200) return;
+    if (now - lastProbeTs < 180) return;
     lastProbeTs = now;
 
     probeCtx.drawImage(mediaEl, 0, 0, 64, 36);
@@ -449,12 +379,11 @@
 
     if (prevProbeGray) {
       sceneMotionScore = diffSum / (n * 255);
-      // Tolerant to micro hand tremor on USB camera so neural SR completes reliably
-      if (sceneMotionScore < 0.028) {
+      if (sceneMotionScore < 0.014) {
         if (sceneStillSinceTs === 0) sceneStillSinceTs = now;
       } else {
         sceneStillSinceTs = 0;
-        if (sceneMotionScore > 0.055) {
+        if (sceneMotionScore > 0.022) {
           aiResultValid = false;
           aiGenerationId++;
         }
@@ -465,8 +394,8 @@
     let acc = 0;
     let pLow = 0;
     let pHigh = 255;
-    const lowTarget = Math.floor(n * 0.04);
-    const highTarget = Math.floor(n * 0.96);
+    const lowTarget = Math.floor(n * 0.02);
+    const highTarget = Math.floor(n * 0.98);
     for (let b = 0; b < 256; b++) {
       acc += hist[b];
       if (acc >= lowTarget && pLow === 0) pLow = b;
@@ -476,17 +405,14 @@
       }
     }
 
-    const targetBlack = Math.min(0.18, Math.max(0.0, (pLow / 255) * 0.72));
-    const targetWhite = Math.max(0.74, Math.min(1.0, (pHigh / 255) + 0.04));
-    const meanBrightness = (pLow + pHigh) / 510;
-    const targetGamma = (meanBrightness > 0.62) ? 1.12 : (meanBrightness < 0.34 ? 0.92 : 1.02);
+    // Conservative, non-clipping black/white bounds (never washes out bright monitors)
+    const targetBlack = Math.min(0.08, Math.max(0.0, (pLow / 255) * 0.5));
+    const targetWhite = Math.max(0.88, Math.min(1.0, (pHigh / 255) + 0.03));
 
-    autoBlack = autoBlack * 0.8 + targetBlack * 0.2;
-    autoWhite = autoWhite * 0.8 + targetWhite * 0.2;
-    autoGamma = autoGamma * 0.8 + targetGamma * 0.2;
+    autoBlack = autoBlack * 0.85 + targetBlack * 0.15;
+    autoWhite = autoWhite * 0.85 + targetWhite * 0.15;
   }
 
-  // Score tiles by text/edge density + brightness (so neural SR enhances the actual monitor/paper FIRST, not dark desk)
   function scoreTilesByTextDensity(snapCanvas, tiles, srcW, srcH) {
     const sw = scoreCanvas.width;
     const sh = scoreCanvas.height;
@@ -513,9 +439,7 @@
         const row = y * sw;
         for (let x = x0; x <= x1; x++) {
           const idx = row + x;
-          const gx = Math.abs(lum[idx + 1] - lum[idx - 1]);
-          const gy = Math.abs(lum[idx + sw] - lum[idx - sw]);
-          const e = gx + gy;
+          const e = Math.abs(lum[idx + 1] - lum[idx - 1]) + Math.abs(lum[idx + sw] - lum[idx - sw]);
           if (e > 16) edgeSum += e;
           brightSum += lum[idx];
           cnt++;
@@ -526,7 +450,6 @@
       const centerBonus = 1.0 / (1.0 + tile.dist / (srcW * srcW * 0.25));
       let priority = avgEdge * (0.4 + avgBright / 180) + centerBonus * 12;
 
-      // If user zoomed in, strongly prioritize tiles near the zoomed focus point
       if (vp && vp.zoomScale > 1.25 && vp.focusNormX !== undefined) {
         const tx = (tile.x + tile.w * 0.5) / srcW;
         const ty = (tile.y + tile.h * 0.5) / srcH;
@@ -538,44 +461,39 @@
     tiles.sort((a, b) => b.priority - a.priority);
   }
 
-  async function runNeuralSrOnCurrentFrame() {
-    const isBsrgan = (enhanceMode === 'bsrgan');
-    const isSwin2 = (enhanceMode === 'ai');
-    if (aiWorking || (!isBsrgan && !isSwin2)) return;
-    if (!glReady || glWidth <= 0 || glHeight <= 0) return;
-
-    const modeKey = isBsrgan ? 'bsrgan' : 'ai';
-    const sess = await ensureNeuralSession(modeKey);
+  // Strictly feeds RAW unsharpened video frame into Swin2SR x2 at 100% native pixels,
+  // and swaps aiResultCanvas ONLY once the full batch finishes cleanly!
+  async function runSwin2SrOnRawFrame(src) {
+    if (aiWorking || enhanceMode !== 'ai') return;
+    const sess = await ensureSwinSession();
     if (!sess) return;
 
-    const isGpu = (providers[modeKey] === 'GPU WebGPU');
+    const isGpu = (swinProvider === 'WebGPU');
 
     aiWorking = true;
     const genId = ++aiGenerationId;
-    const srcW = glWidth;
-    const srcH = glHeight;
+    const srcW = src.w;
+    const srcH = src.h;
     const outW = srcW * 2;
     const outH = srcH * 2;
 
-    const snapCanvas = document.createElement('canvas');
-    snapCanvas.width = srcW;
-    snapCanvas.height = srcH;
-    const snapCtx = snapCanvas.getContext('2d', { alpha: false });
-    snapCtx.drawImage(glCanvas, 0, 0);
+    const rawSnap = document.createElement('canvas');
+    rawSnap.width = srcW;
+    rawSnap.height = srcH;
+    const rawCtx = rawSnap.getContext('2d', { alpha: false });
+    rawCtx.drawImage(src.el, 0, 0, srcW, srcH);
 
-    if (aiResultCanvas.width !== outW || aiResultCanvas.height !== outH) {
-      aiResultCanvas.width = outW;
-      aiResultCanvas.height = outH;
+    if (aiWorkCanvas.width !== outW || aiWorkCanvas.height !== outH) {
+      aiWorkCanvas.width = outW;
+      aiWorkCanvas.height = outH;
     }
-    aiResultCtx.imageSmoothingEnabled = true;
-    aiResultCtx.imageSmoothingQuality = 'high';
-    aiResultCtx.drawImage(snapCanvas, 0, 0, outW, outH);
+    aiWorkCtx.imageSmoothingEnabled = true;
+    aiWorkCtx.imageSmoothingQuality = 'high';
+    aiWorkCtx.drawImage(rawSnap, 0, 0, outW, outH);
 
-    // BSRGAN x4 uses 256x192 tiles downscaled 0.5x -> 128x96 -> BSRGAN x4 -> 512x384 (=2x net crisp deblur!)
-    // Swin2SR x2 uses 320x240 native tiles -> 640x480 (=2x net)
     const PAD = 8;
-    const TILE_W = isBsrgan ? 256 : 320;
-    const TILE_H = isBsrgan ? 192 : 240;
+    const TILE_W = 320;
+    const TILE_H = 240;
     const tiles = [];
     for (let y = 0; y < srcH; y += TILE_H) {
       for (let x = 0; x < srcW; x += TILE_W) {
@@ -586,7 +504,7 @@
         tiles.push({ x, y, w, h, dist: cx * cx + cy * cy, priority: 0 });
       }
     }
-    scoreTilesByTextDensity(snapCanvas, tiles, srcW, srcH);
+    scoreTilesByTextDensity(rawSnap, tiles, srcW, srcH);
 
     const vp = (window.MentorHorizon && window.MentorHorizon.getViewportState)
       ? window.MentorHorizon.getViewportState()
@@ -595,19 +513,17 @@
 
     let maxTiles = tiles.length;
     if (!isGpu) maxTiles = Math.min(maxTiles, 2);
-    else if (zoomedIn) maxTiles = Math.min(maxTiles, isBsrgan ? 4 : 6);
-    else if (isBsrgan) maxTiles = Math.min(maxTiles, 10);
+    else if (zoomedIn) maxTiles = Math.min(maxTiles, 6);
 
     const activeTiles = tiles.slice(0, maxTiles);
     const inputName = sess.inputNames[0];
     const outputName = sess.outputNames[0];
     let adaptiveLimit = activeTiles.length;
+    let completed = 0;
 
     try {
       for (let t = 0; t < adaptiveLimit; t++) {
-        if (genId !== aiGenerationId || enhanceMode !== modeKey) {
-          break;
-        }
+        if (genId !== aiGenerationId || enhanceMode !== 'ai') break;
         const tileStartTs = performance.now();
         const tile = activeTiles[t];
         const x0 = Math.max(0, tile.x - PAD);
@@ -616,24 +532,17 @@
         const y1 = Math.min(srcH, tile.y + tile.h + PAD);
         const rawW = x1 - x0;
         const rawH = y1 - y0;
-
-        // For BSRGAN x4: feed 0.5x into 4x model => net 2x output, crushing defocus blur + JPEG blocks
-        const feedScale = isBsrgan ? 0.5 : 1.0;
-        const inW = Math.max(16, Math.round(rawW * feedScale));
-        const inH = Math.max(16, Math.round(rawH * feedScale));
-        const padW = Math.ceil(inW / 8) * 8;
-        const padH = Math.ceil(inH / 8) * 8;
+        const padW = Math.ceil(rawW / 8) * 8;
+        const padH = Math.ceil(rawH / 8) * 8;
 
         tileCanvas.width = padW;
         tileCanvas.height = padH;
-        tileCtx.imageSmoothingEnabled = true;
-        tileCtx.imageSmoothingQuality = 'high';
-        tileCtx.drawImage(snapCanvas, x0, y0, rawW, rawH, 0, 0, inW, inH);
-        if (padW > inW) {
-          tileCtx.drawImage(tileCanvas, inW - 1, 0, 1, inH, inW, 0, padW - inW, inH);
+        tileCtx.drawImage(rawSnap, x0, y0, rawW, rawH, 0, 0, rawW, rawH);
+        if (padW > rawW) {
+          tileCtx.drawImage(rawSnap, x1 - 1, y0, 1, rawH, rawW, 0, padW - rawW, rawH);
         }
-        if (padH > inH) {
-          tileCtx.drawImage(tileCanvas, 0, inH - 1, padW, 1, 0, inH, padW, padH - inH);
+        if (padH > rawH) {
+          tileCtx.drawImage(tileCanvas, 0, rawH - 1, padW, 1, 0, rawH, padW, padH - rawH);
         }
 
         const rgba = tileCtx.getImageData(0, 0, padW, padH).data;
@@ -661,18 +570,15 @@
         const oH = outDims[2];
         const oW = outDims[3];
         const oPlane = oH * oW;
-        const netScaleX = oW / (padW / feedScale);
-        const netScaleY = oH / (padH / feedScale);
 
-        if (genId !== aiGenerationId || enhanceMode !== modeKey) break;
+        if (genId !== aiGenerationId || enhanceMode !== 'ai') break;
 
-        const cropX = Math.max(0, Math.round((tile.x - x0) * netScaleX));
-        const cropY = Math.max(0, Math.round((tile.y - y0) * netScaleY));
-        const cropW = Math.min(oW - cropX, Math.round(tile.w * netScaleX));
-        const cropH = Math.min(oH - cropY, Math.round(tile.h * netScaleY));
-        if (cropW <= 0 || cropH <= 0) continue;
+        const cropX = (tile.x - x0) * 2;
+        const cropY = (tile.y - y0) * 2;
+        const cropW = tile.w * 2;
+        const cropH = tile.h * 2;
 
-        const imgData = aiResultCtx.createImageData(cropW, cropH);
+        const imgData = aiWorkCtx.createImageData(cropW, cropH);
         const dst = imgData.data;
         for (let row = 0; row < cropH; row++) {
           const srcRow = (cropY + row) * oW + cropX;
@@ -689,25 +595,29 @@
             dst[di + 3] = 255;
           }
         }
-        aiResultCtx.putImageData(imgData, tile.x * 2, tile.y * 2);
-        aiResultSrcW = srcW;
-        aiResultSrcH = srcH;
-        aiResultMode = modeKey;
-        aiResultValid = true;
+        aiWorkCtx.putImageData(imgData, tile.x * 2, tile.y * 2);
+        completed++;
 
-        // Auto-adapt to weaker GPUs: if 1 tile takes >550ms, keep focus on top 3 text-rich tiles
-        if (t === 0 && (performance.now() - tileStartTs) > 550) {
+        if (t === 0 && (performance.now() - tileStartTs) > 450) {
           adaptiveLimit = Math.min(adaptiveLimit, 3);
         }
       }
 
-      if (genId === aiGenerationId && aiResultValid) {
+      // Atomic swap ONLY after batch finished cleanly while scene stayed still
+      if (genId === aiGenerationId && completed === adaptiveLimit && completed > 0) {
+        if (aiResultCanvas.width !== outW || aiResultCanvas.height !== outH) {
+          aiResultCanvas.width = outW;
+          aiResultCanvas.height = outH;
+        }
+        aiResultCtx.drawImage(aiWorkCanvas, 0, 0);
+        aiResultSrcW = srcW;
+        aiResultSrcH = srcH;
+        aiResultValid = true;
         lastAiCompletedTs = performance.now();
-        const tag = isBsrgan ? 'BSRGAN ×4' : 'AI ×2';
-        setStatus(`${tag} ${outW}×${outH} (${providers[modeKey]})`);
+        setStatus(`AI ×2 ${outW}×${outH} (${swinProvider})`);
       }
     } catch (e) {
-      console.error('[TextEnhance] Neural SR error:', e);
+      console.error('[TextEnhance] Swin2SR error:', e);
     } finally {
       aiWorking = false;
     }
@@ -783,7 +693,6 @@
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, texPing[pingIdx]);
       gl.uniform1i(gl.getUniformLocation(progDenoise, 'uPrev'), 1);
-      gl.uniform2f(gl.getUniformLocation(progDenoise, 'uTexel'), 1.0 / glWidth, 1.0 / glHeight);
       gl.uniform1f(gl.getUniformLocation(progDenoise, 'uHasPrev'), hasPrevFrame ? 1.0 : 0.0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       pingIdx = dstIdx;
@@ -799,22 +708,20 @@
       gl.uniform2f(gl.getUniformLocation(progCas, 'uTexel'), 1.0 / glWidth, 1.0 / glHeight);
       gl.uniform1f(gl.getUniformLocation(progCas, 'uBlack'), autoBlack);
       gl.uniform1f(gl.getUniformLocation(progCas, 'uWhite'), autoWhite);
-      gl.uniform1f(gl.getUniformLocation(progCas, 'uGamma'), autoGamma);
-      gl.uniform1f(gl.getUniformLocation(progCas, 'uSharpness'), isDoc ? 1.0 : 0.90);
+      gl.uniform1f(gl.getUniformLocation(progCas, 'uSharpness'), isDoc ? 0.72 : 0.45);
       gl.uniform1f(gl.getUniformLocation(progCas, 'uDocMode'), isDoc ? 1.0 : 0.0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-      const isNeural = (enhanceMode === 'ai' || enhanceMode === 'bsrgan');
       const now = performance.now();
-      if (isNeural && !aiWorking && !failedFlags[enhanceMode]) {
-        const stillEnough = (sceneStillSinceTs > 0 && (now - sceneStillSinceTs) > 220);
-        const needsRefresh = !aiResultValid || aiResultMode !== enhanceMode || ((now - lastAiCompletedTs) > 2000);
+      if (enhanceMode === 'ai' && !aiWorking && !swinFailed) {
+        const stillEnough = (sceneStillSinceTs > 0 && (now - sceneStillSinceTs) > 450);
+        const needsRefresh = !aiResultValid || ((now - lastAiCompletedTs) > 3000);
         if (stillEnough && needsRefresh) {
-          runNeuralSrOnCurrentFrame();
+          runSwin2SrOnRawFrame(src);
         }
       }
 
-      if (isNeural && aiResultValid && aiResultMode === enhanceMode && aiResultSrcW === src.w && aiResultSrcH === src.h) {
+      if (enhanceMode === 'ai' && aiResultValid && aiResultSrcW === src.w && aiResultSrcH === src.h) {
         if (camEnhanceCanvas.width !== aiResultCanvas.width || camEnhanceCanvas.height !== aiResultCanvas.height) {
           camEnhanceCanvas.width = aiResultCanvas.width;
           camEnhanceCanvas.height = aiResultCanvas.height;
@@ -844,15 +751,12 @@
       setStatus('');
       syncCanvasVisibility(false);
     } else if (mode === 'webgl') {
-      setStatus('WebGL2 Pro 60fps');
+      setStatus('WebGL2 CAS 60fps');
     } else if (mode === 'doc') {
-      setStatus('📖 Документ 60fps');
-    } else if (mode === 'bsrgan') {
-      setStatus(sessions.bsrgan ? `BSRGAN ×4 (${providers.bsrgan})` : 'Загрузка BSRGAN ×4...');
-      ensureNeuralSession('bsrgan');
+      setStatus('📖 Контраст 60fps');
     } else {
-      setStatus(sessions.ai ? `AI ×2 (${providers.ai})` : 'Загрузка Swin2SR...');
-      ensureNeuralSession('ai');
+      setStatus(swinSession ? `AI ×2 (${swinProvider})` : 'Загрузка Swin2SR...');
+      ensureSwinSession();
     }
     if (window.MentorHorizon) window.MentorHorizon.refresh();
   }
@@ -863,8 +767,8 @@
     });
   }
 
-  if (enhanceMode === 'webgl') setStatus('WebGL2 Pro 60fps');
-  else if (enhanceMode === 'doc') setStatus('📖 Документ 60fps');
+  if (enhanceMode === 'webgl') setStatus('WebGL2 CAS 60fps');
+  else if (enhanceMode === 'doc') setStatus('📖 Контраст 60fps');
   rafId = requestAnimationFrame(renderFrame);
 
   window.MentorTextEnhance = {
@@ -874,8 +778,8 @@
       applyMode(m);
     },
     onCameraStreamStarted: () => {
-      if ((enhanceMode === 'ai' || enhanceMode === 'bsrgan') && !sessions[enhanceMode] && !loadingFlags[enhanceMode] && !failedFlags[enhanceMode]) {
-        ensureNeuralSession(enhanceMode);
+      if (enhanceMode === 'ai' && !swinSession && !swinLoading && !swinFailed) {
+        ensureSwinSession();
       }
     }
   };
