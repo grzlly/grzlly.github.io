@@ -33,8 +33,11 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -77,8 +80,13 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
+    private static final String APP_VERSION = "2.3";
+    private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private String activeMentorId;
+    private volatile long sessionStartMs = 0L;
+    private final Set<String> processedMsgIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final Set<String> spokenHintIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     @Override
     public void onCreate() {
@@ -117,6 +125,7 @@ public class MentorService extends Service {
             });
         } catch (Throwable t) {
             Log.w(TAG, "TTS init failed", t);
+            reportTelemetry("error", "tts-init-failed", String.valueOf(t.getMessage()));
         }
     }
 
@@ -155,10 +164,19 @@ public class MentorService extends Service {
             userStopped = false;
             isRunning = true;
             sIsRunning = true;
+            sessionStartMs = System.currentTimeMillis();
+            processedMsgIds.clear();
+            spokenHintIds.clear();
             startStreamer(sourceMode, micEnabled);
-            startPresenceLoop();
-            startSignalingPollLoop();
-            startLegacyAndroidHintsLoop();
+            new Thread(() -> {
+                purgeStaleQueuesSync();
+                reportTelemetry("info", "service-start", "source=" + sourceMode + " mic=" + micEnabled + " tts=" + ttsEnabled);
+                if (isRunning) {
+                    startPresenceLoop();
+                    startSignalingPollLoop();
+                    startLegacyAndroidHintsLoop();
+                }
+            }, "StartupPurge").start();
         }
         return START_STICKY;
     }
@@ -217,6 +235,7 @@ public class MentorService extends Service {
                         httpJson("POST", FIREBASE_URL + "/messages/to_mentor/" + mentorId + ".json", payload.toString());
                     } catch (Throwable t) {
                         Log.e(TAG, "Failed to send offer", t);
+                        reportTelemetry("error", "offer-send-failed", String.valueOf(t.getMessage()));
                     }
                 });
             }
@@ -239,6 +258,7 @@ public class MentorService extends Service {
                         httpJson("POST", FIREBASE_URL + "/messages/to_mentor/" + mentorId + ".json", payload.toString());
                     } catch (Throwable t) {
                         Log.e(TAG, "Failed to send ICE candidate", t);
+                        reportTelemetry("warn", "ice-send-failed", String.valueOf(t.getMessage()));
                     }
                 });
             }
@@ -252,19 +272,36 @@ public class MentorService extends Service {
                     payload.put("h", height);
                     payload.put("ts", System.currentTimeMillis());
 
-                    httpJson("PUT", FIREBASE_URL + "/frames/" + studentId + ".json", payload.toString());
+                    httpJson("PUT", FIREBASE_URL + "/messages/frames/" + studentId + ".json", payload.toString());
                 } catch (Throwable t) {
                     Log.e(TAG, "Failed to upload fallback frame", t);
+                    reportTelemetry("error", "fallback-upload-failed", String.valueOf(t.getMessage()));
                 }
             }
 
             @Override
             public void onStatusChanged(String cameraStatus, String webrtcStatus, String audioStatus) {
+                String prevCam = sLastCameraStatus;
+                String prevRtc = sLastWebRtcStatus;
                 sLastCameraStatus = cameraStatus;
                 sLastWebRtcStatus = webrtcStatus;
                 sLastAudioStatus = audioStatus;
                 updateFgNotification(cameraStatus + " • " + webrtcStatus);
                 broadcastStatus();
+                if (webrtcStatus != null && !webrtcStatus.equals(prevRtc)) {
+                    String low = webrtcStatus.toLowerCase(Locale.ROOT);
+                    if (low.contains("сбой") || low.contains("ошиб")) {
+                        reportTelemetry("error", "android-webrtc", webrtcStatus);
+                    } else if (low.contains("подключ")) {
+                        reportTelemetry("info", "android-webrtc", webrtcStatus);
+                    }
+                }
+                if (cameraStatus != null && !cameraStatus.equals(prevCam)) {
+                    String low = cameraStatus.toLowerCase(Locale.ROOT);
+                    if (low.contains("ошиб") || low.contains("сбой") || low.contains("нет камеры")) {
+                        reportTelemetry("error", "android-camera", cameraStatus);
+                    }
+                }
             }
         });
         streamer.start(sourceMode, micEnabled);
@@ -298,15 +335,18 @@ public class MentorService extends Service {
                         Iterator<String> keys = root.keys();
                         while (keys.hasNext()) {
                             String msgId = keys.next();
+                            if (!processedMsgIds.add("s:" + msgId)) continue;
                             JSONObject msg = root.optJSONObject(msgId);
-                            deleteUrlAsync(FIREBASE_URL + "/messages/to_student/" + studentId + "/" + msgId + ".json");
+                            deleteUrlSync(FIREBASE_URL + "/messages/to_student/" + studentId + "/" + msgId + ".json");
                             if (msg != null) {
                                 handleStudentSignal(msg);
                             }
                         }
+                        if (processedMsgIds.size() > 500) processedMsgIds.clear();
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "Signaling poll error", t);
+                    reportTelemetry("warn", "signaling-poll-error", String.valueOf(t.getMessage()));
                 }
                 sleepQuietly(350);
             }
@@ -344,9 +384,16 @@ public class MentorService extends Service {
         } else if ("new-hint".equals(type)) {
             JSONObject data = msg.optJSONObject("data");
             if (data != null) {
+                long ts = Math.max(msg.optLong("timestamp", 0L), data.optLong("timestamp", 0L));
+                if (!isHintFresh(ts)) {
+                    Log.i(TAG, "Skipping stale hint (ts=" + ts + ")");
+                    return;
+                }
                 String text = data.optString("text", "");
                 String idStr = data.optString("id", "");
-                if (!text.isEmpty()) {
+                String dedupKey = idStr.isEmpty() ? (ts + ":" + text) : idStr;
+                if (!text.isEmpty() && spokenHintIds.add(dedupKey)) {
+                    if (spokenHintIds.size() > 200) spokenHintIds.clear();
                     int notifId = idStr.isEmpty() ? hintNotifCounter++ : Math.abs(idStr.hashCode());
                     showHintNotification(text, notifId);
                     speakHint(text);
@@ -390,16 +437,20 @@ public class MentorService extends Service {
                         Iterator<String> keys = root.keys();
                         while (keys.hasNext()) {
                             String msgId = keys.next();
+                            if (!processedMsgIds.add("a:" + msgId)) continue;
                             JSONObject msg = root.optJSONObject(msgId);
-                            deleteUrlAsync(FIREBASE_URL + "/messages/to_android/" + msgId + ".json");
+                            deleteUrlSync(FIREBASE_URL + "/messages/to_android/" + msgId + ".json");
                             if (msg == null) continue;
                             String type = msg.optString("type");
                             if ("new-hint".equals(type)) {
                                 JSONObject data = msg.optJSONObject("data");
                                 if (data != null) {
+                                    long ts = Math.max(msg.optLong("timestamp", 0L), data.optLong("timestamp", 0L));
+                                    if (!isHintFresh(ts)) continue;
                                     String text = data.optString("text", "");
                                     String idStr = data.optString("id", "");
-                                    if (!text.isEmpty()) {
+                                    String dedupKey = idStr.isEmpty() ? (ts + ":" + text) : idStr;
+                                    if (!text.isEmpty() && spokenHintIds.add(dedupKey)) {
                                         int notifId = idStr.isEmpty() ? hintNotifCounter++ : Math.abs(idStr.hashCode());
                                         showHintNotification(text, notifId);
                                         speakHint(text);
@@ -430,6 +481,7 @@ public class MentorService extends Service {
             tts.speak(text, TextToSpeech.QUEUE_ADD, params, "hint_" + System.currentTimeMillis());
         } catch (Throwable t) {
             Log.w(TAG, "TTS speak failed", t);
+            reportTelemetry("error", "tts-speak-failed", String.valueOf(t.getMessage()));
         }
     }
 
@@ -541,8 +593,11 @@ public class MentorService extends Service {
             streamer.release();
             streamer = null;
         }
+        reportTelemetry("info", "service-stop", "userStopped=" + userStopped);
         deleteUrlAsync(FIREBASE_URL + "/students/" + studentId + ".json");
-        deleteUrlAsync(FIREBASE_URL + "/frames/" + studentId + ".json");
+        deleteUrlAsync(FIREBASE_URL + "/messages/frames/" + studentId + ".json");
+        deleteUrlAsync(FIREBASE_URL + "/messages/to_student/" + studentId + ".json");
+        deleteUrlAsync(FIREBASE_URL + "/messages/to_android.json");
         releaseLocks();
 
         stopForeground(true);
@@ -567,7 +622,7 @@ public class MentorService extends Service {
         }
         releaseLocks();
         deleteUrlAsync(FIREBASE_URL + "/students/" + studentId + ".json");
-        httpPool.shutdownNow();
+        httpPool.shutdown();
 
         if (!userStopped) {
             Intent restart = new Intent(this, MentorService.class);
@@ -634,6 +689,52 @@ public class MentorService extends Service {
                 } finally {
                     if (conn != null) conn.disconnect();
                 }
+            });
+        } catch (Throwable ignore) {}
+    }
+
+    private boolean isHintFresh(long ts) {
+        if (ts <= 0L) return true;
+        long now = System.currentTimeMillis();
+        if (sessionStartMs > 0L && ts < (sessionStartMs - 15_000L)) return false;
+        return (now - ts) <= HINT_MAX_AGE_MS;
+    }
+
+    private void purgeStaleQueuesSync() {
+        deleteUrlSync(FIREBASE_URL + "/messages/to_student/" + studentId + ".json");
+        deleteUrlSync(FIREBASE_URL + "/messages/to_android.json");
+        deleteUrlSync(FIREBASE_URL + "/messages/frames/" + studentId + ".json");
+    }
+
+    private void deleteUrlSync(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("DELETE");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.getResponseCode();
+        } catch (Throwable ignore) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void reportTelemetry(String level, String event, String detail) {
+        try {
+            httpPool.execute(() -> {
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("source", "android");
+                    payload.put("clientId", studentId != null ? studentId : "cam_unknown");
+                    payload.put("version", APP_VERSION);
+                    payload.put("device", Build.MODEL);
+                    payload.put("level", level);
+                    payload.put("event", event);
+                    payload.put("detail", detail != null ? detail.substring(0, Math.min(detail.length(), 300)) : "");
+                    payload.put("ts", System.currentTimeMillis());
+                    httpJson("POST", FIREBASE_URL + "/messages/ml_logs.json", payload.toString());
+                } catch (Throwable ignore) {}
             });
         } catch (Throwable ignore) {}
     }
