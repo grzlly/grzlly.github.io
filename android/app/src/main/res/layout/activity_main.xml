@@ -16,10 +16,11 @@
             android:padding="20dp">
 
             <TextView
+                android:id="@+id/tvTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="MentorLink Cam"
-                android:textSize="26sp"
+                android:textSize="24sp"
                 android:textStyle="bold"
                 android:textColor="#FFFFFF"
                 android:layout_marginBottom="4dp" />
@@ -32,7 +33,27 @@
                 android:textSize="15sp"
                 android:textStyle="bold"
                 android:textColor="#F44336"
-                android:layout_marginBottom="14dp" />
+                android:layout_marginBottom="6dp" />
+
+            <TextView
+                android:id="@+id/tvUpdateStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Проверка обновлений..."
+                android:textSize="12sp"
+                android:textColor="#38BDF8"
+                android:layout_marginBottom="10dp" />
+
+            <Button
+                android:id="@+id/btnInstallUpdate"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:text="⬇️ Установить обновление"
+                android:textSize="14sp"
+                android:backgroundTint="#2563EB"
+                android:textColor="#FFFFFF"
+                android:visibility="gone"
+                android:layout_marginBottom="12dp" />
 
             <LinearLayout
                 android:layout_width="match_parent"

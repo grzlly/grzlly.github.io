@@ -10,11 +10,26 @@ android {
         applicationId "com.system.core"
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName "2.1"
+        versionCode 4
+        versionName "2.2"
+    }
+
+    signingConfigs {
+        debug {
+            def ks = file('mentorlink-debug.keystore')
+            if (ks.exists()) {
+                storeFile ks
+                storePassword 'android'
+                keyAlias 'mentorlink'
+                keyPassword 'android'
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
         }

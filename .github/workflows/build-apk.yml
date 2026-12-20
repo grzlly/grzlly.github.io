@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,12 +30,40 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
+      - name: Decode Persistent Signing Keystore
+        working-directory: android
+        run: |
+          if [ -f app/debug.keystore.b64 ]; then
+            base64 -d app/debug.keystore.b64 > app/mentorlink-debug.keystore
+          fi
+
       - name: Build Debug APK
         working-directory: android
         run: |
           gradle wrapper --gradle-version 8.4
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare Release Assets (APK + version.json)
+        run: |
+          mkdir -p release_out
+          cp android/app/build/outputs/apk/debug/app-debug.apk release_out/mentorlink-cam.apk
+          VCODE=$(grep -oE 'versionCode[[:space:]]+[0-9]+' android/app/build.gradle | awk '{print $2}' | head -n1)
+          VNAME=$(grep -oE 'versionName[[:space:]]+"[^"]+"' android/app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/' | head -n1)
+          printf '{"versionCode":%s,"versionName":"%s","apkUrl":"https://github.com/%s/releases/latest/download/mentorlink-cam.apk"}\n' "$VCODE" "$VNAME" "$GITHUB_REPOSITORY" > release_out/version.json
+          cat release_out/version.json
+
+      - name: Publish Rolling Latest Release (Direct Download + Auto-Update)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VNAME=$(grep -oE 'versionName[[:space:]]+"[^"]+"' android/app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/' | head -n1)
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest release_out/mentorlink-cam.apk release_out/version.json --clobber
+            gh release edit latest --title "MentorLink Cam v${VNAME}" --notes "Прямая ссылка на актуальный APK (автообновляется с каждого коммита). Версия: v${VNAME}" --latest
+          else
+            gh release create latest release_out/mentorlink-cam.apk release_out/version.json --title "MentorLink Cam v${VNAME}" --notes "Прямая ссылка на актуальный APK (автообновляется с каждого коммита). Версия: v${VNAME}" --latest
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

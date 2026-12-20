@@ -27,6 +27,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,17 +35,20 @@ public class MainActivity extends AppCompatActivity {
 
     private static final int PERMISSION_REQUEST = 1001;
 
+    private TextView tvTitle;
     private TextView tvStatus;
     private TextView tvCameraStatus;
     private TextView tvWebRtcStatus;
     private TextView tvAudioStatus;
     private TextView tvBatteryStatus;
+    private TextView tvUpdateStatus;
     private RadioGroup rgSource;
     private RadioButton rbAuto;
     private RadioButton rbUsb;
     private RadioButton rbPhone;
     private CheckBox cbMic;
     private CheckBox cbTts;
+    private Button btnInstallUpdate;
     private Button btnBatteryOpt;
     private Button btnBlackScreen;
     private Button btnStart;
@@ -53,6 +57,7 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean pendingStartAfterPerms = false;
     private long lastBlackTapMs = 0L;
+    private File pendingUpdateApk = null;
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
         @Override
@@ -61,29 +66,55 @@ public class MainActivity extends AppCompatActivity {
         }
     };
 
+    private final AppUpdater.Callback updateCallback = (statusText, readyToInstall, apkFile) -> {
+        if (tvUpdateStatus != null) {
+            tvUpdateStatus.setText(statusText);
+        }
+        pendingUpdateApk = apkFile;
+        if (btnInstallUpdate != null) {
+            btnInstallUpdate.setVisibility(readyToInstall && apkFile != null ? View.VISIBLE : View.GONE);
+        }
+    };
+
+    @SuppressLint("SetTextI18n")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        tvTitle = findViewById(R.id.tvTitle);
         tvStatus = findViewById(R.id.tvStatus);
         tvCameraStatus = findViewById(R.id.tvCameraStatus);
         tvWebRtcStatus = findViewById(R.id.tvWebRtcStatus);
         tvAudioStatus = findViewById(R.id.tvAudioStatus);
         tvBatteryStatus = findViewById(R.id.tvBatteryStatus);
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus);
         rgSource = findViewById(R.id.rgSource);
         rbAuto = findViewById(R.id.rbAuto);
         rbUsb = findViewById(R.id.rbUsb);
         rbPhone = findViewById(R.id.rbPhone);
         cbMic = findViewById(R.id.cbMic);
         cbTts = findViewById(R.id.cbTts);
+        btnInstallUpdate = findViewById(R.id.btnInstallUpdate);
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt);
         btnBlackScreen = findViewById(R.id.btnBlackScreen);
         btnStart = findViewById(R.id.btnStart);
         btnStop = findViewById(R.id.btnStop);
         blackScreenOverlay = findViewById(R.id.blackScreenOverlay);
 
+        tvTitle.setText("MentorLink Cam v" + AppUpdater.getCurrentVersionName(this));
+
         loadPrefs();
+
+        btnInstallUpdate.setOnClickListener(v -> {
+            if (pendingUpdateApk != null && pendingUpdateApk.exists()) {
+                AppUpdater.triggerInstall(this, pendingUpdateApk, updateCallback, "новую версию");
+            } else {
+                AppUpdater.checkAndAutoUpdate(this, updateCallback);
+            }
+        });
+
+        tvUpdateStatus.setOnClickListener(v -> AppUpdater.checkAndAutoUpdate(this, updateCallback));
 
         btnBatteryOpt.setOnClickListener(v -> requestIgnoreBatteryOptimization());
 
@@ -113,6 +144,7 @@ public class MainActivity extends AppCompatActivity {
         btnStop.setOnClickListener(v -> stopMentorService());
 
         updateUI();
+        AppUpdater.checkAndAutoUpdate(this, updateCallback);
     }
 
     @Override
