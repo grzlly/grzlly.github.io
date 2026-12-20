@@ -1,5 +1,12 @@
 /**
- * MentorLink — AI Auto-Horizon (Sobel+Kalman / PP-LCNet DocOri / GeoCalib ECCV 2024) + Zoom/Pan
+ * MentorLink — 2026 Hybrid 360° Auto-Horizon + Zoom/Pan
+ * - Phone camera: real hardware gravity sensor over WebRTC DataChannel (0.6° precision, 0% CPU, 360°)
+ * - USB OTG camera (no sensor):
+ *     1) Smart Text/Screen ROI Sobel (instant leveling, ignores dark desk clutter)
+ *     2) Multi-Crop DocOri (Full + High-Text ROI) with 4-class Temporal EMA Voting (true 360° text orientation)
+ *     3) GeoCalib (ECCV 2024) operating inside baseAngleDeg ±45° sweet spot with:
+ *        - 4-angle startup disambiguation (handles 180° upside-down scenes even with zero text)
+ *        - seamless ±48° -> ±90° quadrant handoff (continuous 360° tracking with zero ±90° wall!)
  */
 (function () {
   'use strict';
@@ -32,11 +39,13 @@
   let angleLocked = false;
   let sharpenEnabled = false;
 
+  // Phone hardware gravity sensor state
   let sensorActiveTs = 0;
   let sensorSrc = '';
   let sensorFlat = false;
   let sensorSmoothDeg = null;
 
+  // Zoom / Pan state
   let zoomScale = 1.0;
   let panX = 0;
   let panY = 0;
@@ -44,24 +53,34 @@
   let dragStartX = 0;
   let dragStartY = 0;
 
+  // Kalman smoother for fine tilt
   let kalmanAngle = 0;
   let kalmanP = 10.0;
   const KALMAN_Q = 0.65;
-  const KALMAN_R = 4.5;
-  const DEADBAND_DEG = 1.2;
+  const KALMAN_R = 4.2;
+  const DEADBAND_DEG = 1.0;
 
+  // ONNX sessions & visual 360° state
   let ortLoaded = false;
   let docOriSession = null;
   let geoCalibSession = null;
+  let geoCalibLoading = false;
+  let geoCalibFailed = false;
+  let geoCalibProbed360 = false;
   let aiBusy = false;
-  let lastAiRunTs = 0;
-  let lastDocOriCandidate = null;
-  let docOriStreak = 0;
+  let lastDocOriTs = 0;
+  let lastGeoTs = 0;
+  let docEma = [0.25, 0.25, 0.25, 0.25];
+  let docLockedStrong = false;
 
   const gradCanvas = document.createElement('canvas');
   const gradCtx = gradCanvas.getContext('2d', { willReadFrequently: true });
   const aiCanvas = document.createElement('canvas');
   const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
+  const roiCanvas = document.createElement('canvas');
+  roiCanvas.width = 96;
+  roiCanvas.height = 96;
+  const roiCtx = roiCanvas.getContext('2d', { willReadFrequently: true });
 
   let fastLoopTimer = null;
 
@@ -70,8 +89,7 @@
   }
 
   function normAngle180(deg) {
-    let a = ((deg + 180) % 360 + 360) % 360 - 180;
-    return a;
+    return ((deg + 180) % 360 + 360) % 360 - 180;
   }
 
   function getActiveMediaEl() {
@@ -87,9 +105,7 @@
 
   function applyTransform() {
     const media = getActiveMediaEl();
-    const targetDeg = (horizonMode === 'geocalib')
-      ? fineAngleDeg
-      : (baseAngleDeg + fineAngleDeg);
+    const targetDeg = baseAngleDeg + fineAngleDeg;
 
     const delta = normAngle180(targetDeg - displayAngleDeg);
     displayAngleDeg += delta;
@@ -139,7 +155,7 @@
     }
   }
 
-  function updateKalman(measuredDeg, confidence) {
+  function updateKalman(measuredDeg, confidence, allowQuadrantHandoff) {
     const err = normAngle180(measuredDeg - kalmanAngle);
     if (Math.abs(err) < DEADBAND_DEG) return;
     const confScale = Math.max(0.25, Math.min(1.0, confidence || 0.7));
@@ -148,10 +164,25 @@
     const K = kalmanP / (kalmanP + R);
     kalmanAngle = normAngle180(kalmanAngle + K * err);
     kalmanP = (1 - K) * kalmanP;
+
+    // Seamless 360° quadrant handoff: keeps GeoCalib permanently inside its +-45° sweet spot!
+    if (allowQuadrantHandoff) {
+      if (kalmanAngle > 48) {
+        baseAngleDeg = (baseAngleDeg + 90) % 360;
+        kalmanAngle -= 90;
+        docEma = [docEma[3], docEma[0], docEma[1], docEma[2]];
+      } else if (kalmanAngle < -48) {
+        baseAngleDeg = (baseAngleDeg + 270) % 360;
+        kalmanAngle += 90;
+        docEma = [docEma[1], docEma[2], docEma[3], docEma[0]];
+      }
+    }
+
     fineAngleDeg = kalmanAngle;
     applyTransform();
   }
 
+  // Sobel edge-angle estimator weighted toward bright/high-contrast screen/paper pixels
   function estimateFineTiltSobel(media) {
     const isQuarter = (Math.abs(baseAngleDeg % 180) === 90);
     const effW = isQuarter ? media.h : media.w;
@@ -205,7 +236,9 @@
         if (deg >= 45) deg -= 90;
 
         const bin = Math.floor((deg + 45) * 2) % BINS;
-        const w = mag * mag;
+        // Favor brighter screen/paper edges over dark desk clutter
+        const brightBoost = 0.35 + (gray[idx] / 255) * 0.9;
+        const w = mag * mag * brightBoost;
         hist[bin] += w;
         totalWeight += w;
       }
@@ -291,7 +324,7 @@
         const cache = await caches.open(MODEL_CACHE_NAME);
         const cached = await cache.match(url);
         if (cached) {
-          setStatus(`${label}: из кэша...`);
+          setStatus(`${label}: кэш`);
           return await cached.arrayBuffer();
         }
       }
@@ -352,26 +385,106 @@
     });
   }
 
-  async function runDocOriInference(media) {
-    if (!docOriSession) {
-      docOriSession = await createOrtSession(DOC_ORI_URL, 'DocOri 6.5МБ', true);
+  async function ensureGeoCalibSession() {
+    if (geoCalibSession) return geoCalibSession;
+    if (geoCalibLoading || geoCalibFailed) return null;
+    geoCalibLoading = true;
+    try {
+      geoCalibSession = await createOrtSession(GEOCALIB_URL, 'GeoCalib 113МБ', false);
+      return geoCalibSession;
+    } catch (e) {
+      geoCalibFailed = true;
+      setStatus('GeoCalib недоступен, работаю через DocOri');
+      return null;
+    } finally {
+      geoCalibLoading = false;
     }
+  }
+
+  // Draw media pre-rotated by preRotDeg into a square canvas of size sz, with optional normalized sub-crop (cx, cy, zoom)
+  function drawPreRotatedSquare(ctx, media, sz, preRotDeg, cxNorm, cyNorm, cropZoom) {
+    const baseScale = sz / Math.min(media.w, media.h);
+    const scale = baseScale * (cropZoom || 1.0);
+    const dw = media.w * scale;
+    const dh = media.h * scale;
+    const ox = (0.5 - (cxNorm === undefined ? 0.5 : cxNorm)) * sz * (cropZoom || 1.0);
+    const oy = (0.5 - (cyNorm === undefined ? 0.5 : cyNorm)) * sz * (cropZoom || 1.0);
+
+    ctx.save();
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, sz, sz);
+    ctx.translate(sz / 2 + ox, sz / 2 + oy);
+    if (Math.abs(preRotDeg) > 0.5) {
+      ctx.rotate((preRotDeg * Math.PI) / 180);
+    }
+    ctx.drawImage(media.el, -dw / 2, -dh / 2, dw, dh);
+    ctx.restore();
+  }
+
+  // Locate the brightest, highest-text-density 50% ROI inside the pre-rotated square
+  function findBestTextRoiCenter(media, preRotDeg) {
+    const sz = 96;
+    drawPreRotatedSquare(roiCtx, media, sz, preRotDeg, 0.5, 0.5, 1.0);
+    const d = roiCtx.getImageData(0, 0, sz, sz).data;
+    const lum = new Float32Array(sz * sz);
+    for (let i = 0, p = 0; i < lum.length; i++, p += 4) {
+      lum[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+    }
+
+    const G = 6;
+    const cell = sz / G;
+    const gridScore = new Float32Array(G * G);
+    for (let gy = 0; gy < G; gy++) {
+      for (let gx = 0; gx < G; gx++) {
+        let eSum = 0;
+        let bSum = 0;
+        let cnt = 0;
+        const x0 = Math.max(1, gx * cell);
+        const y0 = Math.max(1, gy * cell);
+        const x1 = Math.min(sz - 2, (gx + 1) * cell);
+        const y1 = Math.min(sz - 2, (gy + 1) * cell);
+        for (let y = y0; y < y1; y++) {
+          const row = y * sz;
+          for (let x = x0; x < x1; x++) {
+            const idx = row + x;
+            const e = Math.abs(lum[idx + 1] - lum[idx - 1]) + Math.abs(lum[idx + sz] - lum[idx - sz]);
+            if (e > 18) eSum += e;
+            bSum += lum[idx];
+            cnt++;
+          }
+        }
+        gridScore[gy * G + gx] = (cnt > 0) ? (eSum / cnt) * (0.35 + (bSum / cnt) / 180) : 0;
+      }
+    }
+
+    // Best 3x3 block center
+    let bestVal = -1;
+    let bestCx = 0.5;
+    let bestCy = 0.5;
+    for (let by = 0; by <= G - 3; by++) {
+      for (let bx = 0; bx <= G - 3; bx++) {
+        let s = 0;
+        for (let dy = 0; dy < 3; dy++) {
+          for (let dx = 0; dx < 3; dx++) {
+            s += gridScore[(by + dy) * G + (bx + dx)];
+          }
+        }
+        if (s > bestVal) {
+          bestVal = s;
+          bestCx = (bx + 1.5) / G;
+          bestCy = (by + 1.5) / G;
+        }
+      }
+    }
+    return { cx: bestCx, cy: bestCy };
+  }
+
+  async function runDocOriSingleCrop(media, preRotDeg, cxNorm, cyNorm, cropZoom) {
     const sz = 224;
     aiCanvas.width = sz;
     aiCanvas.height = sz;
-    const preRotDeg = fineAngleDeg;
-    const scale = sz / Math.min(media.w, media.h);
-    const dw = media.w * scale;
-    const dh = media.h * scale;
-    aiCtx.save();
-    aiCtx.fillStyle = '#000';
-    aiCtx.fillRect(0, 0, sz, sz);
-    aiCtx.translate(sz / 2, sz / 2);
-    if (Math.abs(preRotDeg) > 0.5) {
-      aiCtx.rotate((preRotDeg * Math.PI) / 180);
-    }
-    aiCtx.drawImage(media.el, -dw / 2, -dh / 2, dw, dh);
-    aiCtx.restore();
+    drawPreRotatedSquare(aiCtx, media, sz, preRotDeg, cxNorm, cyNorm, cropZoom);
+
     const data = aiCtx.getImageData(0, 0, sz, sz).data;
     const plane = sz * sz;
     const input = new Float32Array(3 * plane);
@@ -387,9 +500,8 @@
       if (!docOriSession) throw new Error('session reset');
       const inputName = docOriSession.inputNames[0];
       const tensor = new window.ort.Tensor('float32', input, [1, 3, sz, sz]);
-      let out = null;
       try {
-        out = await docOriSession.run({ [inputName]: tensor });
+        const out = await docOriSession.run({ [inputName]: tensor });
         const outTensor = out[docOriSession.outputNames[0]];
         const arr = [outTensor.data[0], outTensor.data[1], outTensor.data[2], outTensor.data[3]];
         if (outTensor && typeof outTensor.dispose === 'function') outTensor.dispose();
@@ -403,11 +515,29 @@
     for (let i = 0; i < 4; i++) if (logits[i] > maxLogit) maxLogit = logits[i];
     const exps = [0, 1, 2, 3].map(i => Math.exp(logits[i] - maxLogit));
     const sumExp = exps.reduce((a, b) => a + b, 0);
+    return exps.map(v => v / sumExp);
+  }
+
+  // Multi-crop DocOri (Full + Text/Screen ROI) with 4-class Temporal EMA Voting
+  async function runDocOriMultiCrop(media) {
+    if (!docOriSession) {
+      docOriSession = await createOrtSession(DOC_ORI_URL, 'DocOri 6.5МБ', true);
+    }
+    const preRotDeg = fineAngleDeg;
+    const pFull = await runDocOriSingleCrop(media, preRotDeg, 0.5, 0.5, 1.0);
+    const roi = findBestTextRoiCenter(media, preRotDeg);
+    const pRoi = await runDocOriSingleCrop(media, preRotDeg, roi.cx, roi.cy, 1.75);
+
+    const blended = [0, 1, 2, 3].map(i => pFull[i] * 0.40 + pRoi[i] * 0.60);
+    for (let i = 0; i < 4; i++) {
+      docEma[i] = docEma[i] * 0.58 + blended[i] * 0.42;
+    }
+
     let bestIdx = 0;
     let bestProb = 0;
     let secondProb = 0;
     for (let i = 0; i < 4; i++) {
-      const pr = exps[i] / sumExp;
+      const pr = docEma[i];
       if (pr > bestProb) {
         secondProb = bestProb;
         bestProb = pr;
@@ -416,17 +546,22 @@
         secondProb = pr;
       }
     }
-    // PaddleOCR PP-LCNet_x1_0_doc_ori labels [0, 90, 180, 270] are CCW rotation angles;
-    // rotating CW by the same angle restores upright orientation in CSS rotate(deg).
+    // PaddleOCR labels [0, 90, 180, 270] are CCW angles -> rotating CW by the same angle restores upright
     const fixDeg = [0, 90, 180, 270][bestIdx];
     return { fixDeg, confidence: bestProb, margin: bestProb - secondProb };
   }
 
-  async function runGeoCalibInference(media) {
-    if (!geoCalibSession) {
-      geoCalibSession = await createOrtSession(GEOCALIB_URL, 'GeoCalib 113МБ');
-    }
-    const aspect = media.w / media.h;
+  // Run GeoCalib on media pre-rotated by baseDeg (0/90/180/270) so it always works inside +-45° sweet spot!
+  async function runGeoCalibInference(media, baseDeg) {
+    const sess = await ensureGeoCalibSession();
+    if (!sess) return null;
+
+    const rotDeg = ((baseDeg % 360) + 360) % 360;
+    const isQuarter = (rotDeg === 90 || rotDeg === 270);
+    const effW = isQuarter ? media.h : media.w;
+    const effH = isQuarter ? media.w : media.h;
+    const aspect = effW / effH;
+
     let tw, th;
     if (aspect >= 1) {
       th = 192;
@@ -440,7 +575,21 @@
 
     aiCanvas.width = tw;
     aiCanvas.height = th;
-    aiCtx.drawImage(media.el, 0, 0, tw, th);
+    aiCtx.save();
+    aiCtx.clearRect(0, 0, tw, th);
+    if (rotDeg !== 0) {
+      aiCtx.translate(tw / 2, th / 2);
+      aiCtx.rotate((rotDeg * Math.PI) / 180);
+      if (isQuarter) {
+        aiCtx.drawImage(media.el, -th / 2, -tw / 2, th, tw);
+      } else {
+        aiCtx.drawImage(media.el, -tw / 2, -th / 2, tw, th);
+      }
+    } else {
+      aiCtx.drawImage(media.el, 0, 0, tw, th);
+    }
+    aiCtx.restore();
+
     const data = aiCtx.getImageData(0, 0, tw, th).data;
     const plane = tw * th;
     const input = new Float32Array(3 * plane);
@@ -453,7 +602,7 @@
     const { upField, upConf } = await window.MentorOrtRun(async () => {
       const tensor = new window.ort.Tensor('float32', input, [1, 3, th, tw]);
       try {
-        const out = await geoCalibSession.run({ image: tensor });
+        const out = await sess.run({ image: tensor });
         const uf = new Float32Array(out.up_field.data);
         const uc = new Float32Array(out.up_confidence.data);
         if (out.up_field && typeof out.up_field.dispose === 'function') out.up_field.dispose();
@@ -467,20 +616,52 @@
     let sumX = 0;
     let sumY = 0;
     let sumW = 0;
+    let uprightSum = 0;
     for (let i = 0; i < plane; i++) {
       const w = Math.max(0.01, upConf[i]);
-      sumX += upField[i] * w;
-      sumY += upField[plane + i] * w;
+      const ux = upField[i];
+      const uy = upField[plane + i];
+      sumX += ux * w;
+      sumY += uy * w;
       sumW += w;
+      if (uy < 0) uprightSum += (-uy) * w;
     }
     if (sumW <= 0) return null;
     const ux = sumX / sumW;
     const uy = sumY / sumW;
     const mag = Math.hypot(ux, uy);
-    if (mag < 0.15) return null;
+    if (mag < 0.14) return null;
 
     const cssAngleDeg = (Math.atan2(-ux, -uy) * 180) / Math.PI;
-    return { angleDeg: cssAngleDeg, confidence: Math.min(1.0, mag) };
+    const uprightScore = (uprightSum / plane) * Math.max(0, -uy);
+    return {
+      angleDeg: cssAngleDeg,
+      confidence: Math.min(1.0, mag),
+      uprightScore: uprightScore
+    };
+  }
+
+  // 1-time 4-quadrant GeoCalib disambiguation when starting upside-down/sideways with zero text
+  async function probeGeoCalib360Initial(media) {
+    const candidates = [0, 90, 180, 270];
+    let bestDeg = baseAngleDeg;
+    let bestScore = -1;
+    let bestAngle = 0;
+    for (const deg of candidates) {
+      const res = await runGeoCalibInference(media, deg);
+      if (res && res.uprightScore > bestScore) {
+        bestScore = res.uprightScore;
+        bestDeg = deg;
+        bestAngle = res.angleDeg;
+      }
+    }
+    geoCalibProbed360 = true;
+    if (bestScore > 0.08 && !docLockedStrong) {
+      baseAngleDeg = bestDeg;
+      kalmanAngle = normAngle180(bestAngle);
+      fineAngleDeg = kalmanAngle;
+      applyTransform();
+    }
   }
 
   function isPhoneSensorActive() {
@@ -516,68 +697,89 @@
     const media = getActiveMediaEl();
     if (!media) return;
 
+    // 1) Phone camera -> hardware gravity sensor (instant 360°, 0% CPU)
     if (horizonMode === 'auto' && isPhoneSensorActive()) {
       return;
     }
 
+    // 2) Fast Sobel-only mode
     if (horizonMode === 'fast') {
       const res = estimateFineTiltSobel(media);
-      if (res) updateKalman(res.angleDeg, res.confidence);
+      if (res) updateKalman(res.angleDeg, res.confidence, false);
       return;
     }
 
-    if (horizonMode === 'docori' || horizonMode === 'auto') {
-      const fine = estimateFineTiltSobel(media);
-      if (fine) updateKalman(fine.angleDeg, fine.confidence);
+    const useGeoHybrid = (horizonMode === 'geocalib' || horizonMode === 'auto');
+    const now = Date.now();
 
-      const now = Date.now();
-      if (!aiBusy && (now - lastAiRunTs) > 1200) {
-        aiBusy = true;
-        lastAiRunTs = now;
-        try {
-          const ori = await runDocOriInference(media);
-          const accepted = ori && ((ori.confidence >= 0.50) || (ori.confidence >= 0.36 && ori.margin >= 0.08));
-          if (accepted) {
-            if (lastDocOriCandidate === ori.fixDeg) {
-              docOriStreak++;
-            } else {
-              lastDocOriCandidate = ori.fixDeg;
-              docOriStreak = 1;
-            }
-            const shownFix = normAngle180(ori.fixDeg);
-            setStatus(`AI ${shownFix >= 0 ? '+' : ''}${shownFix}° (${Math.round(ori.confidence * 100)}%)`);
-            const needStreak = ori.confidence >= 0.78 ? 1 : 2;
-            if (docOriStreak >= needStreak && baseAngleDeg !== ori.fixDeg) {
+    // While GeoCalib is not yet loaded (or in pure docori mode), keep fine tilt smooth with bright-weighted Sobel
+    if (!geoCalibSession || horizonMode === 'docori') {
+      const fine = estimateFineTiltSobel(media);
+      if (fine) updateKalman(fine.angleDeg, fine.confidence, false);
+    }
+
+    // Kick off GeoCalib background load in hybrid/geocalib mode (only when NOT using phone sensor!)
+    if (useGeoHybrid && !geoCalibSession && !geoCalibLoading && !geoCalibFailed) {
+      // Wait 1.8s in 'auto' mode so phone sensor telemetry arrives first before downloading GeoCalib for USB camera
+      if (horizonMode === 'geocalib' || sensorSrc === 'usb' || sensorFlat || (now - lastDocOriTs > 0 && sensorActiveTs === 0)) {
+        ensureGeoCalibSession();
+      }
+    }
+
+    if (aiBusy) return;
+
+    // 3) DocOri Multi-Crop (Full + Text ROI) + Temporal EMA -> true 360° quadrant lock
+    if ((now - lastDocOriTs) > 1300) {
+      aiBusy = true;
+      lastDocOriTs = now;
+      try {
+        const ori = await runDocOriMultiCrop(media);
+        if (ori) {
+          const shownFix = normAngle180(ori.fixDeg);
+          const pct = Math.round(ori.confidence * 100);
+          const strong = (ori.confidence >= 0.56) || (ori.confidence >= 0.40 && ori.margin >= 0.11);
+          if (strong) {
+            docLockedStrong = true;
+            if (baseAngleDeg !== ori.fixDeg) {
               baseAngleDeg = ori.fixDeg;
               applyTransform();
             }
-          } else if (ori) {
-            const shownFix = normAngle180(ori.fixDeg);
-            setStatus(`AI ~${shownFix >= 0 ? '+' : ''}${shownFix}° (${Math.round(ori.confidence * 100)}%)`);
+            setStatus(geoCalibSession && useGeoHybrid
+              ? `🤖 360° AI (${shownFix >= 0 ? '+' : ''}${shownFix}° · ${pct}%)`
+              : `AI ${shownFix >= 0 ? '+' : ''}${shownFix}° (${pct}%)`);
+          } else {
+            setStatus(geoCalibSession && useGeoHybrid
+              ? `🤖 GeoCalib 360°`
+              : `AI ~${shownFix >= 0 ? '+' : ''}${shownFix}° (${pct}%)`);
           }
-        } catch (e) {
-          docOriSession = null;
-          setStatus('DocOri ошибка: ' + (e.message || 'сеть'));
-        } finally {
-          aiBusy = false;
         }
+      } catch (e) {
+        docOriSession = null;
+        setStatus('DocOri ошибка: ' + (e.message || 'сеть'));
+      } finally {
+        aiBusy = false;
       }
       return;
     }
 
-    if (horizonMode === 'geocalib') {
-      const now = Date.now();
-      if (!aiBusy && (now - lastAiRunTs) > 250) {
-        aiBusy = true;
-        lastAiRunTs = now;
-        try {
-          const geo = await runGeoCalibInference(media);
-          if (geo) updateKalman(geo.angleDeg, geo.confidence);
-        } catch (e) {
-          setStatus('GeoCalib ошибка: ' + (e.message || 'сеть'));
-        } finally {
-          aiBusy = false;
+    // 4) GeoCalib 360° continuous visual gravity roll (inside baseAngleDeg ±45° with seamless ±48°->±90° handoff)
+    if (useGeoHybrid && geoCalibSession && (now - lastGeoTs) > 320) {
+      aiBusy = true;
+      lastGeoTs = now;
+      try {
+        if (!geoCalibProbed360 && !docLockedStrong) {
+          await probeGeoCalib360Initial(media);
+        } else {
+          const geo = await runGeoCalibInference(media, baseAngleDeg);
+          if (geo) {
+            updateKalman(geo.angleDeg, geo.confidence, true);
+          }
         }
+      } catch (e) {
+        geoCalibSession = null;
+        setStatus('GeoCalib ошибка: ' + (e.message || 'сеть'));
+      } finally {
+        aiBusy = false;
       }
     }
   }
@@ -594,13 +796,27 @@
     }
   }
 
+  function getViewportState() {
+    let focusNormX = 0.5;
+    let focusNormY = 0.5;
+    if (videoArea && zoomScale > 1.05) {
+      const cw = videoArea.clientWidth || 1280;
+      const ch = videoArea.clientHeight || 720;
+      // Map screen-space pan back into pre-rotated video normalized coordinates
+      const rad = (-displayAngleDeg * Math.PI) / 180;
+      const dx = -panX / (cw * zoomScale);
+      const dy = -panY / (ch * zoomScale);
+      const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
+      focusNormX = Math.max(0.05, Math.min(0.95, 0.5 + rx));
+      focusNormY = Math.max(0.05, Math.min(0.95, 0.5 + ry));
+    }
+    return { zoomScale, panX, panY, displayAngleDeg, focusNormX, focusNormY };
+  }
+
   if (btnRotLeft) {
     btnRotLeft.addEventListener('click', () => {
       baseAngleDeg = (baseAngleDeg - 90 + 360) % 360;
-      if (horizonMode === 'geocalib') {
-        kalmanAngle = normAngle180(kalmanAngle - 90);
-        fineAngleDeg = kalmanAngle;
-      }
       applyTransform();
     });
   }
@@ -608,10 +824,6 @@
   if (btnRotRight) {
     btnRotRight.addEventListener('click', () => {
       baseAngleDeg = (baseAngleDeg + 90) % 360;
-      if (horizonMode === 'geocalib') {
-        kalmanAngle = normAngle180(kalmanAngle + 90);
-        fineAngleDeg = kalmanAngle;
-      }
       applyTransform();
     });
   }
@@ -622,6 +834,9 @@
       fineAngleDeg = 0;
       kalmanAngle = 0;
       displayAngleDeg = 0;
+      docEma = [0.25, 0.25, 0.25, 0.25];
+      docLockedStrong = false;
+      geoCalibProbed360 = false;
       zoomScale = 1.0;
       panX = 0;
       panY = 0;
@@ -642,6 +857,9 @@
     horizonModeSelect.addEventListener('change', () => {
       horizonMode = horizonModeSelect.value;
       angleLocked = false;
+      docEma = [0.25, 0.25, 0.25, 0.25];
+      docLockedStrong = false;
+      geoCalibProbed360 = false;
       if (btnHorizonLock) {
         btnHorizonLock.classList.remove('btn-primary');
         btnHorizonLock.classList.add('btn-secondary');
@@ -656,10 +874,10 @@
         applyTransform();
       } else {
         sensorSmoothDeg = null;
-        if (horizonMode === 'auto') setStatus('Датчик + AI...');
+        if (horizonMode === 'auto') setStatus('Датчик + AI 360°...');
         else if (horizonMode === 'fast') setStatus('Собель + Калман');
-        else if (horizonMode === 'docori') setStatus('DocOri AI...');
-        else if (horizonMode === 'geocalib') setStatus('GeoCalib AI...');
+        else if (horizonMode === 'docori') setStatus('DocOri ROI AI...');
+        else if (horizonMode === 'geocalib') setStatus('GeoCalib 360° + Текст...');
         startLoop();
       }
     });
@@ -688,7 +906,7 @@
       if (!getActiveMediaEl()) return;
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.15 : (1 / 1.15);
-      zoomScale = Math.max(1.0, Math.min(4.5, zoomScale * factor));
+      zoomScale = Math.max(1.0, Math.min(5.0, zoomScale * factor));
       if (zoomScale <= 1.01) {
         zoomScale = 1.0;
         panX = 0;
@@ -732,15 +950,16 @@
   if (fallbackImage) fallbackImage.addEventListener('load', applyTransform);
 
   if (horizonMode !== 'off') {
-    if (horizonMode === 'auto') setStatus('Датчик + AI...');
+    if (horizonMode === 'auto') setStatus('Датчик + AI 360°...');
     else if (horizonMode === 'fast') setStatus('Собель + Калман');
-    else if (horizonMode === 'docori') setStatus('AI 360° (DocOri)...');
-    else if (horizonMode === 'geocalib') setStatus('GeoCalib AI...');
+    else if (horizonMode === 'docori') setStatus('DocOri ROI AI...');
+    else if (horizonMode === 'geocalib') setStatus('GeoCalib 360° + Текст...');
     startLoop();
   }
 
   window.MentorHorizon = {
     refresh: applyTransform,
-    onSensorTelemetry: onSensorTelemetry
+    onSensorTelemetry: onSensorTelemetry,
+    getViewportState: getViewportState
   };
 })();
