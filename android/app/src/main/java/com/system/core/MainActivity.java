@@ -8,8 +8,13 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.RadioButton;
@@ -33,16 +38,21 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvCameraStatus;
     private TextView tvWebRtcStatus;
     private TextView tvAudioStatus;
+    private TextView tvBatteryStatus;
     private RadioGroup rgSource;
     private RadioButton rbAuto;
     private RadioButton rbUsb;
     private RadioButton rbPhone;
     private CheckBox cbMic;
     private CheckBox cbTts;
+    private Button btnBatteryOpt;
+    private Button btnBlackScreen;
     private Button btnStart;
     private Button btnStop;
+    private View blackScreenOverlay;
 
     private boolean pendingStartAfterPerms = false;
+    private long lastBlackTapMs = 0L;
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
         @Override
@@ -60,19 +70,39 @@ public class MainActivity extends AppCompatActivity {
         tvCameraStatus = findViewById(R.id.tvCameraStatus);
         tvWebRtcStatus = findViewById(R.id.tvWebRtcStatus);
         tvAudioStatus = findViewById(R.id.tvAudioStatus);
+        tvBatteryStatus = findViewById(R.id.tvBatteryStatus);
         rgSource = findViewById(R.id.rgSource);
         rbAuto = findViewById(R.id.rbAuto);
         rbUsb = findViewById(R.id.rbUsb);
         rbPhone = findViewById(R.id.rbPhone);
         cbMic = findViewById(R.id.cbMic);
         cbTts = findViewById(R.id.cbTts);
+        btnBatteryOpt = findViewById(R.id.btnBatteryOpt);
+        btnBlackScreen = findViewById(R.id.btnBlackScreen);
         btnStart = findViewById(R.id.btnStart);
         btnStop = findViewById(R.id.btnStop);
+        blackScreenOverlay = findViewById(R.id.blackScreenOverlay);
 
         loadPrefs();
 
+        btnBatteryOpt.setOnClickListener(v -> requestIgnoreBatteryOptimization());
+
+        btnBlackScreen.setOnClickListener(v -> enterBlackScreenMode());
+
+        blackScreenOverlay.setOnClickListener(v -> {
+            long now = System.currentTimeMillis();
+            if (now - lastBlackTapMs < 450) {
+                exitBlackScreenMode();
+            } else {
+                lastBlackTapMs = now;
+            }
+        });
+
         btnStart.setOnClickListener(v -> {
             savePrefs();
+            if (!isIgnoringBatteryOptimizations()) {
+                requestIgnoreBatteryOptimization();
+            }
             if (ensurePermissions()) {
                 startMentorService();
             } else {
@@ -98,11 +128,54 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        updateUI();
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         try {
             unregisterReceiver(statusReceiver);
         } catch (Throwable ignore) {}
+    }
+
+    private boolean isIgnoringBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    @SuppressLint("BatteryLife")
+    private void requestIgnoreBatteryOptimization() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable ignore) {}
+        }
+    }
+
+    private void enterBlackScreenMode() {
+        blackScreenOverlay.setVisibility(View.VISIBLE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = 0.01f;
+        getWindow().setAttributes(lp);
+        Toast.makeText(this, "Двойной тап по экрану — выйти", Toast.LENGTH_SHORT).show();
+    }
+
+    private void exitBlackScreenMode() {
+        blackScreenOverlay.setVisibility(View.GONE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        getWindow().setAttributes(lp);
     }
 
     private void loadPrefs() {
@@ -178,7 +251,7 @@ public class MainActivity extends AppCompatActivity {
         } else {
             startService(serviceIntent);
         }
-        Toast.makeText(this, "Стрим запущен — откройте mentor.html", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Стрим работает и с погашенным экраном", Toast.LENGTH_SHORT).show();
         updateUI();
     }
 
@@ -194,17 +267,30 @@ public class MainActivity extends AppCompatActivity {
     private void updateUI() {
         boolean running = MentorService.sIsRunning;
         if (running) {
-            tvStatus.setText("Статус: СТРИМ АКТИВЕН");
+            tvStatus.setText("Статус: СТРИМ АКТИВЕН (фон + экран выкл)");
             tvStatus.setTextColor(0xFF4CAF50);
             btnStart.setEnabled(false);
             btnStop.setEnabled(true);
+            btnBlackScreen.setEnabled(true);
             setControlsEnabled(false);
         } else {
             tvStatus.setText("Статус: ОСТАНОВЛЕНО");
             tvStatus.setTextColor(0xFFF44336);
             btnStart.setEnabled(true);
             btnStop.setEnabled(false);
+            btnBlackScreen.setEnabled(false);
             setControlsEnabled(true);
+        }
+
+        boolean batteryOk = isIgnoringBatteryOptimizations();
+        if (batteryOk) {
+            tvBatteryStatus.setText("Работа при погашенном экране: РАЗРЕШЕНА ✓");
+            tvBatteryStatus.setTextColor(0xFF4CAF50);
+            btnBatteryOpt.setVisibility(View.GONE);
+        } else {
+            tvBatteryStatus.setText("Внимание: снимите ограничение батареи!");
+            tvBatteryStatus.setTextColor(0xFFF59E0B);
+            btnBatteryOpt.setVisibility(View.VISIBLE);
         }
 
         tvCameraStatus.setText("Камера: " + MentorService.sLastCameraStatus);

@@ -1,13 +1,20 @@
 package com.system.core;
 
 import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothHeadset;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.graphics.YuvImage;
 import android.hardware.usb.UsbDevice;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
@@ -62,9 +69,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Low-latency WebRTC video/audio streamer for generic Android devices.
- * Primary capture: USB UVC camera via UVCAndroid (zero-copy SurfaceTexture -> GPU).
- * Automatic fallback: Rear Phone Camera2 (1080p@30fps) when USB camera is absent.
- * Audio: Phone mic -> Mentor PC; Mentor PC mic -> Phone Bluetooth earbud.
+ * Works continuously with screen locked/off: holds AudioFocus (VOICE_COMMUNICATION),
+ * auto-restores Bluetooth SCO/BLE earbud routing on screen-off or reconnect,
+ * and auto-recovers Camera2 / USB UVC streams.
  */
 public class WebRtcStreamer {
 
@@ -97,6 +104,45 @@ public class WebRtcStreamer {
     private VideoTrack localVideoTrack;
     private AudioSource audioSource;
     private AudioTrack localAudioTrack;
+
+    // AudioFocus & Bluetooth keepalive
+    private AudioFocusRequest audioFocusRequest;
+    private boolean audioReceiverRegistered = false;
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
+        if (!released && (focusChange == AudioManager.AUDIOFOCUS_GAIN
+                || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) {
+            mainHandler.postDelayed(this::ensureAudioRoutingAlive, 350);
+        }
+    };
+
+    private final BroadcastReceiver audioStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (released || intent == null) return;
+            String action = intent.getAction();
+            if (AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED.equals(action)) {
+                int state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1);
+                if (state == AudioManager.SCO_AUDIO_STATE_DISCONNECTED) {
+                    Log.w(TAG, "BT SCO disconnected, re-routing audio...");
+                    mainHandler.postDelayed(() -> ensureAudioRoutingAlive(), 600);
+                }
+            } else if (Intent.ACTION_SCREEN_OFF.equals(action)
+                    || BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED.equals(action)
+                    || AudioManager.ACTION_HEADSET_PLUG.equals(action)) {
+                Log.i(TAG, "Audio/Screen event (" + action + "), reinforcing BT route");
+                mainHandler.postDelayed(() -> ensureAudioRoutingAlive(), 450);
+            }
+        }
+    };
+
+    private final Runnable audioWatchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (released) return;
+            ensureAudioRoutingAlive();
+            mainHandler.postDelayed(this, 12000);
+        }
+    };
 
     // USB UVC capture
     private ICameraHelper cameraHelper;
@@ -179,7 +225,9 @@ public class WebRtcStreamer {
         this.released = false;
 
         initWebRtcFactory();
-        setupAudioRouting();
+        requestAudioFocusAndRegisterReceiver();
+        ensureAudioRoutingAlive();
+        mainHandler.postDelayed(audioWatchdogRunnable, 12000);
         initLocalMedia();
         startCapturePipeline();
         notifyStatus();
@@ -241,54 +289,136 @@ public class WebRtcStreamer {
         }
     }
 
-    private void setupAudioRouting() {
+    private void requestAudioFocusAndRegisterReceiver() {
+        try {
+            AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(true)
+                            .setWillPauseWhenDucked(false)
+                            .setOnAudioFocusChangeListener(focusChangeListener)
+                            .build();
+                    am.requestAudioFocus(audioFocusRequest);
+                } else {
+                    am.requestAudioFocus(focusChangeListener,
+                            AudioManager.STREAM_VOICE_CALL,
+                            AudioManager.AUDIOFOCUS_GAIN);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "AudioFocus request failed", t);
+        }
+
+        if (!audioReceiverRegistered) {
+            try {
+                IntentFilter filter = new IntentFilter();
+                filter.addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED);
+                filter.addAction(Intent.ACTION_SCREEN_OFF);
+                filter.addAction(AudioManager.ACTION_HEADSET_PLUG);
+                filter.addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED);
+                filter.addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    appContext.registerReceiver(audioStateReceiver, filter, Context.RECEIVER_EXPORTED);
+                } else {
+                    appContext.registerReceiver(audioStateReceiver, filter);
+                }
+                audioReceiverRegistered = true;
+            } catch (Throwable t) {
+                Log.w(TAG, "Audio receiver register failed", t);
+            }
+        }
+    }
+
+    /**
+     * Reinforces MODE_IN_COMMUNICATION + Bluetooth SCO/BLE earbud routing.
+     * Safe to call repeatedly on screen-off, BT reconnect, or watchdog tick.
+     */
+    public void ensureAudioRoutingAlive() {
+        if (released) return;
         try {
             AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
-            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            }
+            am.setSpeakerphoneOn(false);
 
             boolean btRouted = false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
-                AudioDeviceInfo preferred = null;
-                for (AudioDeviceInfo dev : devices) {
-                    int type = dev.getType();
-                    if (type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                            || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                            || type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                            || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                        preferred = dev;
-                        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                            break;
+                AudioDeviceInfo currentDev = am.getCommunicationDevice();
+                if (currentDev != null && isHeadsetType(currentDev.getType())) {
+                    btRouted = true;
+                } else {
+                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    AudioDeviceInfo preferred = null;
+                    for (AudioDeviceInfo dev : devices) {
+                        int type = dev.getType();
+                        if (isHeadsetType(type)) {
+                            preferred = dev;
+                            if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                                break;
+                            }
                         }
                     }
-                }
-                if (preferred != null) {
-                    btRouted = am.setCommunicationDevice(preferred);
+                    if (preferred != null) {
+                        btRouted = am.setCommunicationDevice(preferred);
+                    }
                 }
             } else {
                 if (am.isBluetoothScoAvailableOffCall()) {
-                    am.startBluetoothSco();
-                    am.setBluetoothScoOn(true);
+                    if (!am.isBluetoothScoOn()) {
+                        am.startBluetoothSco();
+                        am.setBluetoothScoOn(true);
+                    }
                     btRouted = true;
                 }
             }
 
+            String nextStatus;
             if (btRouted) {
-                audioStatus = micEnabled ? "Аудио: BT наушник + микр." : "Аудио: BT наушник (приём)";
+                nextStatus = micEnabled ? "Аудио: BT наушник + микр. (экран выкл OK)" : "Аудио: BT наушник (приём, экран выкл OK)";
             } else {
-                audioStatus = micEnabled ? "Аудио: телефон + микр." : "Аудио: только приём";
+                nextStatus = micEnabled ? "Аудио: телефон + микр." : "Аудио: только приём";
+            }
+            if (!nextStatus.equals(audioStatus)) {
+                audioStatus = nextStatus;
+                notifyStatus();
             }
         } catch (Throwable t) {
             Log.w(TAG, "Audio routing error", t);
-            audioStatus = micEnabled ? "Аудио: стандарт" : "Аудио: выкл";
         }
     }
 
+    private static boolean isHeadsetType(int type) {
+        return type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                || type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                || type == AudioDeviceInfo.TYPE_USB_HEADSET;
+    }
+
     private void restoreAudioRouting() {
+        mainHandler.removeCallbacks(audioWatchdogRunnable);
+        if (audioReceiverRegistered) {
+            try {
+                appContext.unregisterReceiver(audioStateReceiver);
+            } catch (Throwable ignore) {}
+            audioReceiverRegistered = false;
+        }
         try {
             AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                am.abandonAudioFocusRequest(audioFocusRequest);
+                audioFocusRequest = null;
+            } else {
+                am.abandonAudioFocus(focusChangeListener);
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice();
             } else {
@@ -508,10 +638,6 @@ public class WebRtcStreamer {
                 best = s;
             }
         }
-
-        if (best != null) {
-            Log.i(TAG, "Selected UVC size: " + best);
-        }
         return best;
     }
 
@@ -566,7 +692,31 @@ public class WebRtcStreamer {
                 return;
             }
 
-            phoneCapturer = enumerator.createCapturer(selected, null);
+            CameraVideoCapturer.CameraEventsHandler eventsHandler = new CameraVideoCapturer.CameraEventsHandler() {
+                @Override
+                public void onCameraError(String err) {
+                    Log.w(TAG, "Phone Camera2 error: " + err + " — scheduling recovery");
+                    schedulePhoneCameraRecovery();
+                }
+
+                @Override
+                public void onCameraDisconnected() {
+                    Log.w(TAG, "Phone Camera2 disconnected (screen lock?) — scheduling recovery");
+                    schedulePhoneCameraRecovery();
+                }
+
+                @Override
+                public void onCameraFreezed(String err) {
+                    Log.w(TAG, "Phone Camera2 frozen: " + err + " — scheduling recovery");
+                    schedulePhoneCameraRecovery();
+                }
+
+                @Override public void onCameraOpening(String cameraName) {}
+                @Override public void onFirstFrameAvailable() {}
+                @Override public void onCameraClosed() {}
+            };
+
+            phoneCapturer = enumerator.createCapturer(selected, eventsHandler);
             phoneSurfaceHelper = SurfaceTextureHelper.create("PhoneCapture", eglBase.getEglBaseContext());
             phoneCapturer.initialize(phoneSurfaceHelper, appContext, videoSource.getCapturerObserver());
             phoneCapturer.startCapture(1920, 1080, 30);
@@ -579,6 +729,16 @@ public class WebRtcStreamer {
             cameraStatus = "Ошибка камеры: " + t.getMessage();
             notifyStatus();
         }
+    }
+
+    private void schedulePhoneCameraRecovery() {
+        mainHandler.postDelayed(() -> {
+            if (released || uvcActive) return;
+            if (SOURCE_PHONE.equals(sourceMode) || SOURCE_AUTO.equals(sourceMode)) {
+                stopPhoneCamera();
+                startPhoneCamera();
+            }
+        }, 1800);
     }
 
     private void stopPhoneCamera() {
@@ -606,6 +766,7 @@ public class WebRtcStreamer {
         if (released || factory == null) return;
         this.currentMentorId = mentorId;
         closePeerConnectionInternal();
+        ensureAudioRoutingAlive();
 
         webrtcStatus = forceRelay ? "TURN: создание offer..." : "WebRTC: создание offer...";
         notifyStatus();
@@ -630,6 +791,7 @@ public class WebRtcStreamer {
                     case CONNECTED:
                     case COMPLETED:
                         webrtcStatus = forceRelay ? "WebRTC: TURN подключён" : "WebRTC: P2P подключён";
+                        mainHandler.post(() -> ensureAudioRoutingAlive());
                         break;
                     case CHECKING:
                         webrtcStatus = "WebRTC: поиск маршрута...";
@@ -687,6 +849,7 @@ public class WebRtcStreamer {
                 if (receiver != null && receiver.track() != null) {
                     Log.i(TAG, "Remote track received: " + receiver.track().kind());
                     receiver.track().setEnabled(true);
+                    mainHandler.post(() -> ensureAudioRoutingAlive());
                 }
             }
         });

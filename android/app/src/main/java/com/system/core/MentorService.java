@@ -6,11 +6,13 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -65,6 +67,7 @@ public class MentorService extends Service {
     public static volatile String sLastAudioStatus = "Аудио: выкл";
 
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private WebRtcStreamer streamer;
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
@@ -82,7 +85,7 @@ public class MentorService extends Service {
         super.onCreate();
         studentId = buildStudentId();
         createChannels();
-        acquireWakeLock();
+        acquireLocks();
         initTts();
     }
 
@@ -145,6 +148,7 @@ public class MentorService extends Service {
             }
         }
 
+        acquireLocks();
         startForegroundCompat(buildFgNotification("Запуск камеры и WebRTC..."));
 
         if (!isRunning) {
@@ -161,7 +165,8 @@ public class MentorService extends Service {
 
     private void startForegroundCompat(Notification notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 if (hasPerm(Manifest.permission.CAMERA)) {
                     fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
@@ -178,8 +183,10 @@ public class MentorService extends Service {
             try {
                 startForeground(FG_ID, notification, fgsType);
             } catch (SecurityException se) {
-                Log.w(TAG, "Fallback to DATA_SYNC foreground type", se);
-                startForeground(FG_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                Log.w(TAG, "Fallback to DATA_SYNC|MEDIA_PLAYBACK foreground type", se);
+                startForeground(FG_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                                | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             }
         } else {
             startForeground(FG_ID, notification);
@@ -269,6 +276,7 @@ public class MentorService extends Service {
                 try {
                     JSONObject presence = new JSONObject();
                     presence.put("isOnline", true);
+                    presence.put("kind", "camera");
                     presence.put("lastSeen", System.currentTimeMillis());
                     presence.put("device", Build.MODEL);
                     httpJson("PUT", FIREBASE_URL + "/students/" + studentId + ".json", presence.toString());
@@ -372,7 +380,6 @@ public class MentorService extends Service {
         });
     }
 
-    // Legacy compatibility with /messages/to_android
     private void startLegacyAndroidHintsLoop() {
         new Thread(() -> {
             while (isRunning) {
@@ -415,6 +422,9 @@ public class MentorService extends Service {
     private void speakHint(String text) {
         if (!ttsEnabled || !ttsReady || tts == null || text == null || text.trim().isEmpty()) return;
         try {
+            if (streamer != null) {
+                streamer.ensureAudioRoutingAlive();
+            }
             Bundle params = new Bundle();
             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
             tts.speak(text, TextToSpeech.QUEUE_ADD, params, "hint_" + System.currentTimeMillis());
@@ -487,14 +497,36 @@ public class MentorService extends Service {
         sendBroadcast(i);
     }
 
-    private void acquireWakeLock() {
+    private void acquireLocks() {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            if (pm != null) {
+            if (pm != null && (wakeLock == null || !wakeLock.isHeld())) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mentorlink::cam_wakelock");
+                wakeLock.setReferenceCounted(false);
                 wakeLock.acquire();
             }
         } catch (Throwable ignore) {}
+
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null && (wifiLock == null || !wifiLock.isHeld())) {
+                int mode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "mentorlink::wifi_lock");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            }
+        } catch (Throwable ignore) {}
+    }
+
+    private void releaseLocks() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try { wakeLock.release(); } catch (Throwable ignore) {}
+        }
+        if (wifiLock != null && wifiLock.isHeld()) {
+            try { wifiLock.release(); } catch (Throwable ignore) {}
+        }
     }
 
     private void stopEverythingAndSelf() {
@@ -511,6 +543,7 @@ public class MentorService extends Service {
         }
         deleteUrlAsync(FIREBASE_URL + "/students/" + studentId + ".json");
         deleteUrlAsync(FIREBASE_URL + "/frames/" + studentId + ".json");
+        releaseLocks();
 
         stopForeground(true);
         stopSelf();
@@ -532,9 +565,7 @@ public class MentorService extends Service {
             } catch (Throwable ignore) {}
             tts = null;
         }
-        if (wakeLock != null && wakeLock.isHeld()) {
-            try { wakeLock.release(); } catch (Throwable ignore) {}
-        }
+        releaseLocks();
         deleteUrlAsync(FIREBASE_URL + "/students/" + studentId + ".json");
         httpPool.shutdownNow();
 
@@ -590,19 +621,21 @@ public class MentorService extends Service {
     }
 
     private void deleteUrlAsync(String urlStr) {
-        new Thread(() -> {
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL(urlStr).openConnection();
-                conn.setRequestMethod("DELETE");
-                conn.setConnectTimeout(4000);
-                conn.setReadTimeout(4000);
-                conn.getResponseCode();
-            } catch (Throwable ignore) {
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        }).start();
+        try {
+            httpPool.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                    conn.setRequestMethod("DELETE");
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(4000);
+                    conn.getResponseCode();
+                } catch (Throwable ignore) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            });
+        } catch (Throwable ignore) {}
     }
 
     private static void sleepQuietly(long ms) {

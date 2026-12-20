@@ -1,146 +1,191 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true"
     android:background="#0F1117">
 
-    <LinearLayout
+    <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="MentorLink Cam"
-            android:textSize="26sp"
-            android:textStyle="bold"
-            android:textColor="#FFFFFF"
-            android:layout_marginBottom="4dp" />
-
-        <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Статус: ОСТАНОВЛЕНО"
-            android:textSize="16sp"
-            android:textStyle="bold"
-            android:textColor="#F44336"
-            android:layout_marginBottom="16dp" />
+        android:layout_height="match_parent"
+        android:fillViewport="true">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="14dp"
-            android:background="#1A1E29"
-            android:layout_marginBottom="18dp">
+            android:padding="20dp">
 
             <TextView
-                android:id="@+id/tvCameraStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Камера: ожидание"
-                android:textSize="14sp"
-                android:textColor="#E2E8F0"
-                android:layout_marginBottom="6dp" />
+                android:text="MentorLink Cam"
+                android:textSize="26sp"
+                android:textStyle="bold"
+                android:textColor="#FFFFFF"
+                android:layout_marginBottom="4dp" />
 
             <TextView
-                android:id="@+id/tvWebRtcStatus"
+                android:id="@+id/tvStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Сеть: нет подключения"
+                android:text="Статус: ОСТАНОВЛЕНО"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:textColor="#F44336"
+                android:layout_marginBottom="14dp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="14dp"
+                android:background="#1A1E29"
+                android:layout_marginBottom="14dp">
+
+                <TextView
+                    android:id="@+id/tvCameraStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Камера: ожидание"
+                    android:textSize="14sp"
+                    android:textColor="#E2E8F0"
+                    android:layout_marginBottom="6dp" />
+
+                <TextView
+                    android:id="@+id/tvWebRtcStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Сеть: нет подключения"
+                    android:textSize="14sp"
+                    android:textColor="#94A3B8"
+                    android:layout_marginBottom="6dp" />
+
+                <TextView
+                    android:id="@+id/tvAudioStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Аудио: выкл"
+                    android:textSize="14sp"
+                    android:textColor="#94A3B8"
+                    android:layout_marginBottom="6dp" />
+
+                <TextView
+                    android:id="@+id/tvBatteryStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Фон при погашенном экране: проверка..."
+                    android:textSize="13sp"
+                    android:textColor="#F59E0B" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnBatteryOpt"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="⚡ Разрешить работу без сна (батарея)"
                 android:textSize="14sp"
+                android:backgroundTint="#D97706"
+                android:textColor="#FFFFFF"
+                android:layout_marginBottom="14dp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Источник видео"
+                android:textSize="14sp"
+                android:textStyle="bold"
                 android:textColor="#94A3B8"
                 android:layout_marginBottom="6dp" />
 
-            <TextView
-                android:id="@+id/tvAudioStatus"
-                android:layout_width="wrap_content"
+            <RadioGroup
+                android:id="@+id/rgSource"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Аудио: выкл"
-                android:textSize="14sp"
-                android:textColor="#94A3B8" />
-        </LinearLayout>
+                android:layout_marginBottom="12dp">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Источник видео"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:textColor="#94A3B8"
-            android:layout_marginBottom="6dp" />
+                <RadioButton
+                    android:id="@+id/rbAuto"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Авто (USB OTG → Камера телефона)"
+                    android:textColor="#FFFFFF"
+                    android:checked="true" />
 
-        <RadioGroup
-            android:id="@+id/rgSource"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp">
+                <RadioButton
+                    android:id="@+id/rbUsb"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Только USB OTG камера (UVC)"
+                    android:textColor="#FFFFFF" />
 
-            <RadioButton
-                android:id="@+id/rbAuto"
-                android:layout_width="wrap_content"
+                <RadioButton
+                    android:id="@+id/rbPhone"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Только камера телефона (1080p)"
+                    android:textColor="#FFFFFF" />
+            </RadioGroup>
+
+            <CheckBox
+                android:id="@+id/cbMic"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Авто (USB OTG → Камера телефона)"
+                android:text="Передавать звук с телефона (микрофон)"
+                android:textColor="#E2E8F0"
+                android:checked="true"
+                android:layout_marginBottom="6dp" />
+
+            <CheckBox
+                android:id="@+id/cbTts"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Озвучивать подсказки в наушник (TTS)"
+                android:textColor="#E2E8F0"
+                android:checked="true"
+                android:layout_marginBottom="18dp" />
+
+            <Button
+                android:id="@+id/btnStart"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:text="ЗАПУСТИТЬ СТРИМ"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:backgroundTint="#22C55E"
                 android:textColor="#FFFFFF"
-                android:checked="true" />
+                android:layout_marginBottom="10dp" />
 
-            <RadioButton
-                android:id="@+id/rbUsb"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Только USB OTG камера (UVC)"
+            <Button
+                android:id="@+id/btnBlackScreen"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="🌙 Чёрный экран (если ROM рубит USB при блокировке)"
+                android:textSize="13sp"
+                android:backgroundTint="#1E293B"
+                android:textColor="#CBD5E1"
+                android:layout_marginBottom="10dp" />
+
+            <Button
+                android:id="@+id/btnStop"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:text="ОСТАНОВИТЬ"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:backgroundTint="#EF4444"
                 android:textColor="#FFFFFF" />
 
-            <RadioButton
-                android:id="@+id/rbPhone"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Только камера телефона (1080p)"
-                android:textColor="#FFFFFF" />
-        </RadioGroup>
+        </LinearLayout>
+    </ScrollView>
 
-        <CheckBox
-            android:id="@+id/cbMic"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Передавать звук с телефона (микрофон)"
-            android:textColor="#E2E8F0"
-            android:checked="true"
-            android:layout_marginBottom="6dp" />
+    <!-- Fullscreen stealth black overlay (double-tap to exit) -->
+    <View
+        android:id="@+id/blackScreenOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone"
+        android:clickable="true"
+        android:focusable="true" />
 
-        <CheckBox
-            android:id="@+id/cbTts"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Озвучивать подсказки в наушник (TTS)"
-            android:textColor="#E2E8F0"
-            android:checked="true"
-            android:layout_marginBottom="22dp" />
-
-        <Button
-            android:id="@+id/btnStart"
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:text="ЗАПУСТИТЬ СТРИМ"
-            android:textSize="16sp"
-            android:textStyle="bold"
-            android:backgroundTint="#22C55E"
-            android:textColor="#FFFFFF"
-            android:layout_marginBottom="12dp" />
-
-        <Button
-            android:id="@+id/btnStop"
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:text="ОСТАНОВИТЬ"
-            android:textSize="16sp"
-            android:textStyle="bold"
-            android:backgroundTint="#EF4444"
-            android:textColor="#FFFFFF" />
-
-    </LinearLayout>
-</ScrollView>
+</FrameLayout>
