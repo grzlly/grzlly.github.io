@@ -11,8 +11,8 @@
 (function () {
   'use strict';
 
-  const ORT_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js';
-  const ORT_WASM_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+  const ORT_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.all.min.js';
+  const ORT_WASM_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
   const DOC_ORI_URL = 'https://huggingface.co/marsena/paddleocr-onnx-models/resolve/main/PP-LCNet_x1_0_doc_ori_infer.onnx';
   const GEOCALIB_URL = 'https://huggingface.co/mprib/geocalib-fields-onnx/resolve/d6679bcfd0037829c6d8543a90efc54fd7c934d3/geocalib_fields.onnx';
   const MODEL_CACHE_NAME = 'mentorlink-ai-models-v1';
