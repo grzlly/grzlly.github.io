@@ -80,7 +80,7 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.13";
+    private static final String APP_VERSION = "2.14";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private volatile String activeMentorId;
@@ -484,6 +484,17 @@ public class MentorService extends Service {
             String idStr = msg.optString("data", "");
             if (!idStr.isEmpty()) {
                 NotificationManagerCompat.from(this).cancel(Math.abs(idStr.hashCode()));
+            }
+        } else if ("set-usb-mode".equals(type)) {
+            if (proto < 2 || streamer == null) return;
+            JSONObject data = msg.optJSONObject("data");
+            if (data != null) {
+                int reqW = data.optInt("w", 0);
+                int reqH = data.optInt("h", 0);
+                boolean mjpeg = data.optBoolean("mjpeg", false);
+                if (reqW > 0 && reqH > 0) {
+                    streamer.switchUvcMode(reqW, reqH, mjpeg);
+                }
             }
         } else if ("force-redirect".equals(type)) {
             if (proto < 2 || (activeMentorId != null && !activeMentorId.equals(msgMentorId))) return;
