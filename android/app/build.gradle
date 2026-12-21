@@ -10,8 +10,8 @@ android {
         applicationId "com.system.core"
         minSdk 24
         targetSdk 34
-        versionCode 17
-        versionName "2.15" // Patched native libUVCCamera/libuvc MJPEG 30fps (TJERR_WARNING + Huffman) + YUYV fallback
+        versionCode 18
+        versionName "2.16" // AccurateDCT+cached tjhandle+skip Surface copy+UVCControl 50Hz/AE+instant F5 reconnect+safe release
     }
 
     signingConfigs {
