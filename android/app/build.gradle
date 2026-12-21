@@ -10,8 +10,8 @@ android {
         applicationId "com.system.core"
         minSdk 24
         targetSdk 34
-        versionCode 16
-        versionName "2.14" // Google BWE v2/FlexFEC + detail mode + 2-15Mbps + 1280x960 YUYV + live switch
+        versionCode 17
+        versionName "2.15" // Patched native libUVCCamera/libuvc MJPEG 30fps (TJERR_WARNING + Huffman) + YUYV fallback
     }
 
     signingConfigs {
@@ -42,7 +42,7 @@ android {
 
     packaging {
         jniLibs {
-            pickFirsts += ['**/libc++_shared.so']
+            pickFirsts += ['**/libc++_shared.so', '**/libUVCCamera.so', '**/libuvc.so']
         }
     }
 }
