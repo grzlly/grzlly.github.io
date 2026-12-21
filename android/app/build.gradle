@@ -10,8 +10,8 @@ android {
         applicationId "com.system.core"
         minSdk 24
         targetSdk 34
-        versionCode 15
-        versionName "2.13" // HD MJPEG + 12Mbps SDP boost + 30fps NV21 pool
+        versionCode 16
+        versionName "2.14" // Google BWE v2/FlexFEC + detail mode + 2-15Mbps + 1280x960 YUYV + live switch
     }
 
     signingConfigs {
