@@ -80,7 +80,7 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.8";
+    private static final String APP_VERSION = "2.9";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private volatile String activeMentorId;
@@ -410,7 +410,6 @@ public class MentorService extends Service {
             boolean manualReconnect = msg.optBoolean("manualReconnect", false);
             long now = System.currentTimeMillis();
 
-            // Protect live or actively negotiating session from being hijacked by another open tab
             if (!manualReconnect && activeMentorId != null && !activeMentorId.equals(msgMentorId)) {
                 boolean connected = (streamer != null && streamer.isConnected());
                 boolean negotiating = (now - activeSessionTs) < 15_000L;
