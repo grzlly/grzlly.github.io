@@ -4,14 +4,14 @@ plugins {
 
 android {
     namespace 'com.system.core'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.system.core"
         minSdk 24
         targetSdk 34
-        versionCode 11
-        versionName "2.9"
+        versionCode 12
+        versionName "2.10"
     }
 
     signingConfigs {
@@ -53,8 +53,8 @@ configurations.all {
 }
 
 dependencies {
-    implementation 'io.github.webrtc-sdk:android:125.6422.07'
+    implementation 'io.github.webrtc-sdk:android:150.7871.10'
     implementation 'com.herohan:UVCAndroid:1.0.13'
-    implementation 'androidx.core:core:1.12.0'
-    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.core:core:1.18.0'
+    implementation 'androidx.appcompat:appcompat:1.8.0'
 }

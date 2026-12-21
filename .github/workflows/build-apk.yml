@@ -22,10 +22,10 @@ jobs:
           distribution: 'temurin'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
         with:
           cache-disabled: true
-          gradle-version: '8.4'
+          gradle-version: '8.14.3'
 
       - name: Accept Android SDK Licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
@@ -40,7 +40,7 @@ jobs:
       - name: Build Debug APK
         working-directory: android
         run: |
-          gradle wrapper --gradle-version 8.4
+          gradle wrapper --gradle-version 8.14.3
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
