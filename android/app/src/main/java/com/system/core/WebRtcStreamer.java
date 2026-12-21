@@ -167,6 +167,10 @@ public class WebRtcStreamer {
     private ICameraHelper cameraHelper;
     private volatile boolean uvcActive = false;
     private volatile boolean uvcSwitchingMode = false;
+    private volatile boolean uvcSelectInFlight = false;
+    private volatile boolean uvcReopenPreserveState = false;
+    private volatile boolean uvcJustReopenedForSize = false;
+    private volatile Size uvcPendingReopenSize = null;
     private volatile int uvcCurrentQuirks = 0;
     private UsbDevice currentUsbDevice;
     private final List<Size> uvcCandidates = new ArrayList<>();
@@ -186,6 +190,7 @@ public class WebRtcStreamer {
     private final AtomicBoolean uvcLogcatDumped = new AtomicBoolean(false);
     private int uvcZeroFpsStreak = 0;
     private Runnable uvcWatchdogRunnable;
+    private Runnable uvcReopenWatchdogRunnable;
     private Runnable uvcFpsRunnable;
 
     // Auto ICE recovery on mobile 4G drops
@@ -587,6 +592,11 @@ public class WebRtcStreamer {
                 public void onAttach(UsbDevice device) {
                     Log.i(TAG, "USB camera attached: " + device.getDeviceName());
                     currentUsbDevice = device;
+                    if (uvcSelectInFlight || uvcActive || uvcSwitchingMode) {
+                        Log.i(TAG, "USB onAttach skipped (already selecting/active)");
+                        return;
+                    }
+                    uvcSelectInFlight = true;
                     cameraStatus = "USB: запрос доступа...";
                     notifyStatus();
                     if (cameraHelper != null) {
@@ -596,36 +606,55 @@ public class WebRtcStreamer {
 
                 @Override
                 public void onDeviceOpen(UsbDevice device, boolean isFirstOpen) {
-                    Log.i(TAG, "USB device opened: " + device.getDeviceName());
-                    uvcCandidates.clear();
-                    uvcCandidateIndex = 0;
-                    uvcQuirkFlipped = false;
-                    uvcSwitchingMode = false;
-                    uvcLogcatDumped.set(false);
-                    uvcCurrentQuirks = UVCCamera.getRecommendedPlatformQuirks();
+                    Log.i(TAG, "USB device opened: " + device.getDeviceName() + " preserve=" + uvcReopenPreserveState);
+                    uvcSelectInFlight = false;
+                    cancelUvcReopenWatchdog();
+                    Size openSize = null;
+                    if (uvcReopenPreserveState) {
+                        openSize = uvcPendingReopenSize;
+                        uvcPendingReopenSize = null;
+                        uvcReopenPreserveState = false;
+                        uvcJustReopenedForSize = (openSize != null);
+                    } else {
+                        uvcCandidates.clear();
+                        uvcCandidateIndex = 0;
+                        uvcQuirkFlipped = false;
+                        uvcSwitchingMode = false;
+                        uvcJustReopenedForSize = false;
+                        uvcPendingReopenSize = null;
+                        uvcLogcatDumped.set(false);
+                        // Start with quirks=0 (matches standard USB Camera apps; avoids YUYV bandwidth rejection)
+                        uvcCurrentQuirks = 0;
+                    }
                     cameraStatus = "USB: открытие сенсора...";
                     notifyStatus();
                     if (cameraHelper != null) {
-                        cameraHelper.openCamera(new UVCParam(null, uvcCurrentQuirks));
+                        cameraHelper.openCamera(new UVCParam(openSize, uvcCurrentQuirks));
                     }
                 }
 
                 @Override
                 public void onCameraOpen(UsbDevice device) {
+                    if (uvcActive && !uvcSwitchingMode) {
+                        Log.w(TAG, "USB duplicate onCameraOpen ignored");
+                        return;
+                    }
                     Log.i(TAG, "USB camera opened!");
                     uvcSwitchingMode = false;
+                    uvcSelectInFlight = false;
+                    cancelUvcReopenWatchdog();
                     stopPhoneCamera();
                     openUvcStreamToWebRtc(device);
                 }
 
                 @Override
                 public void onCameraClose(UsbDevice device) {
-                    Log.i(TAG, "USB camera closed (switching=" + uvcSwitchingMode + ")");
-                    stopUvcTimersOnly();
+                    Log.i(TAG, "USB camera closed (switching=" + uvcSwitchingMode + ", preserve=" + uvcReopenPreserveState + ")");
                     uvcActive = false;
-                    if (uvcSwitchingMode) {
+                    if (uvcSwitchingMode || uvcReopenPreserveState) {
                         return;
                     }
+                    stopUvcTimersOnly();
                     if (!released && SOURCE_AUTO.equals(sourceMode)) {
                         startPhoneCamera();
                     } else if (!released) {
@@ -637,12 +666,17 @@ public class WebRtcStreamer {
                 @Override
                 public void onDeviceClose(UsbDevice device) {
                     Log.i(TAG, "USB device closed");
+                    uvcSelectInFlight = false;
                 }
 
                 @Override
                 public void onDetach(UsbDevice device) {
                     Log.i(TAG, "USB camera detached");
                     uvcSwitchingMode = false;
+                    uvcSelectInFlight = false;
+                    uvcReopenPreserveState = false;
+                    uvcJustReopenedForSize = false;
+                    uvcPendingReopenSize = null;
                     stopUvcTimersOnly();
                     uvcActive = false;
                     currentUsbDevice = null;
@@ -668,6 +702,11 @@ public class WebRtcStreamer {
                 @Override
                 public void onCancel(UsbDevice device) {
                     Log.w(TAG, "USB permission denied by user");
+                    uvcSelectInFlight = false;
+                    uvcSwitchingMode = false;
+                    uvcReopenPreserveState = false;
+                    uvcPendingReopenSize = null;
+                    cancelUvcReopenWatchdog();
                     cameraStatus = "USB: нет разрешения";
                     notifyStatus();
                     if (!released && SOURCE_AUTO.equals(sourceMode)) {
@@ -678,9 +717,19 @@ public class WebRtcStreamer {
                 @Override
                 public void onError(UsbDevice device, CameraException e) {
                     Log.e(TAG, "USB camera error: " + e.getMessage(), e);
+                    uvcSelectInFlight = false;
+                    boolean wasSwitching = uvcSwitchingMode || uvcReopenPreserveState;
+                    uvcSwitchingMode = false;
+                    uvcReopenPreserveState = false;
+                    uvcPendingReopenSize = null;
+                    cancelUvcReopenWatchdog();
+                    reportEvent("error", "uvc-error", String.valueOf(e.getMessage()));
+                    if (wasSwitching && !released && device != null && !uvcCandidates.isEmpty()) {
+                        advanceOrFlipUvc(device, uvcCandidateIndex);
+                        return;
+                    }
                     cameraStatus = "USB ошибка: " + e.getMessage();
                     notifyStatus();
-                    reportEvent("error", "uvc-error", String.valueOf(e.getMessage()));
                     if (!released && SOURCE_AUTO.equals(sourceMode) && !uvcActive) {
                         startPhoneCamera();
                     }
@@ -688,15 +737,17 @@ public class WebRtcStreamer {
             });
 
             mainHandler.postDelayed(() -> {
-                if (released || cameraHelper == null || uvcActive) return;
+                if (released || cameraHelper == null || uvcActive || uvcSelectInFlight || uvcSwitchingMode) return;
                 try {
                     List<UsbDevice> list = cameraHelper.getDeviceList();
                     if (list != null && !list.isEmpty()) {
                         UsbDevice dev = list.get(0);
                         currentUsbDevice = dev;
+                        uvcSelectInFlight = true;
                         cameraHelper.selectDevice(dev);
                     }
                 } catch (Throwable t) {
+                    uvcSelectInFlight = false;
                     Log.w(TAG, "getDeviceList check failed", t);
                 }
             }, 400);
@@ -745,6 +796,20 @@ public class WebRtcStreamer {
             }
 
             Size target = (uvcCandidateIndex < uvcCandidates.size()) ? uvcCandidates.get(uvcCandidateIndex) : null;
+            boolean alreadyReopened = uvcJustReopenedForSize;
+            uvcJustReopenedForSize = false;
+            if (!alreadyReopened && target != null) {
+                Size cur = null;
+                try { cur = cameraHelper.getPreviewSize(); } catch (Throwable ignore) {}
+                if (cur != null && cur.type != target.type) {
+                    // Clean reopen into target format (avoids UVC_ERROR_INVALID_MODE when switching MJPEG <-> YUYV)
+                    cameraStatus = "USB: запуск " + target.width + "×" + target.height
+                            + (target.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG..." : " YUYV...");
+                    notifyStatus();
+                    reopenUvcForSize(device, target);
+                    return;
+                }
+            }
             startUvcAttempt(device, target, uvcCandidateIndex);
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start UVC stream", t);
@@ -872,59 +937,7 @@ public class WebRtcStreamer {
                     dumpNativeUvcLogcatAsync();
                 }
 
-                int nextIdx = idx + 1;
-                if (nextIdx < uvcCandidates.size()) {
-                    uvcCandidateIndex = nextIdx;
-                    Size next = uvcCandidates.get(nextIdx);
-                    stopUvcTimersOnly();
-                    cameraStatus = "USB: переключение на " + next.width + "×" + next.height
-                            + (next.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG..." : " YUYV...");
-                    notifyStatus();
-                    if (!opened) {
-                        uvcSwitchingMode = true;
-                        cameraHelper.openCamera(new UVCParam(next, uvcCurrentQuirks));
-                    } else {
-                        try { cameraHelper.stopPreview(); } catch (Throwable ignore) {}
-                        // Wait 400ms so native UVCPreview::stopPreview finishes cleanly before next mode
-                        mainHandler.postDelayed(() -> {
-                            if (!released && cameraHelper != null) {
-                                startUvcAttempt(device, next, nextIdx);
-                            }
-                        }, 400);
-                    }
-                } else if (!uvcQuirkFlipped) {
-                    uvcQuirkFlipped = true;
-                    uvcSwitchingMode = true;
-                    uvcCurrentQuirks = (uvcCurrentQuirks == 0) ? UVCCamera.UVC_QUIRK_FIX_BANDWIDTH : 0;
-                    uvcCandidateIndex = 0;
-                    uvcLogcatDumped.set(false);
-                    stopUvcTimersOnly();
-                    try {
-                        cameraHelper.stopPreview();
-                        cameraHelper.closeCamera();
-                    } catch (Throwable ignore) {}
-                    cameraStatus = "USB: перезапуск (quirk=" + uvcCurrentQuirks + ")...";
-                    notifyStatus();
-                    mainHandler.postDelayed(() -> {
-                        if (released || cameraHelper == null || currentUsbDevice == null) return;
-                        cameraHelper.openCamera(new UVCParam(null, uvcCurrentQuirks));
-                        mainHandler.postDelayed(() -> {
-                            if (!released && uvcSwitchingMode && !uvcActive && cameraHelper != null && currentUsbDevice != null) {
-                                uvcSwitchingMode = false;
-                                cameraHelper.selectDevice(currentUsbDevice);
-                            }
-                        }, 2000);
-                    }, 700);
-                } else {
-                    dumpNativeUvcLogcatAsync();
-                    cameraStatus = "USB: 0 кадров (см. лог VPS)";
-                    notifyStatus();
-                    reportEvent("error", "uvc-all-modes-failed", "dev=" + uvcDevName + " hw=" + Build.HARDWARE);
-                    if (SOURCE_AUTO.equals(sourceMode)) {
-                        uvcActive = false;
-                        startPhoneCamera();
-                    }
-                }
+                advanceOrFlipUvc(device, idx);
             };
             mainHandler.postDelayed(uvcWatchdogRunnable, 3500);
 
@@ -996,8 +1009,8 @@ public class WebRtcStreamer {
                 int part = 1;
                 for (int i = start; i < matched.size(); i++) {
                     String s = matched.get(i);
-                    if (s.length() > 140) s = s.substring(0, 140);
-                    if (chunk.length() + s.length() + 3 > 430) {
+                    if (s.length() > 175) s = s.substring(0, 175);
+                    if (chunk.length() > 0 && chunk.length() + s.length() + 3 > 185) {
                         reportEvent("warn", "uvc-logcat-" + part++, chunk.toString());
                         chunk.setLength(0);
                     }
@@ -1011,6 +1024,108 @@ public class WebRtcStreamer {
                 reportEvent("warn", "uvc-logcat-err", String.valueOf(t.getMessage()));
             }
         });
+    }
+
+    private void advanceOrFlipUvc(UsbDevice device, int idx) {
+        if (released || cameraHelper == null) return;
+        int nextIdx = idx + 1;
+        if (nextIdx < uvcCandidates.size()) {
+            uvcCandidateIndex = nextIdx;
+            Size next = uvcCandidates.get(nextIdx);
+            boolean opened = false;
+            Size cur = null;
+            try {
+                opened = cameraHelper.isCameraOpened();
+                if (opened) cur = cameraHelper.getPreviewSize();
+            } catch (Throwable ignore) {}
+            cameraStatus = "USB: переключение на " + next.width + "×" + next.height
+                    + (next.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG..." : " YUYV...");
+            notifyStatus();
+            boolean formatChanged = (cur != null && cur.type != next.type);
+            if (!opened || formatChanged) {
+                reopenUvcForSize(device, next);
+            } else {
+                stopUvcTimersOnly();
+                final int switchGen = uvcSessionGen;
+                try { cameraHelper.stopPreview(); } catch (Throwable ignore) {}
+                mainHandler.postDelayed(() -> {
+                    if (!released && cameraHelper != null && switchGen == uvcSessionGen) {
+                        startUvcAttempt(device, next, nextIdx);
+                    }
+                }, 400);
+            }
+        } else if (!uvcQuirkFlipped) {
+            uvcQuirkFlipped = true;
+            uvcCurrentQuirks = (uvcCurrentQuirks == 0) ? UVCCamera.UVC_QUIRK_FIX_BANDWIDTH : 0;
+            uvcCandidateIndex = 0;
+            uvcLogcatDumped.set(false);
+            Size first = uvcCandidates.isEmpty() ? null : uvcCandidates.get(0);
+            cameraStatus = "USB: перезапуск (quirk=" + uvcCurrentQuirks + ")...";
+            notifyStatus();
+            reopenUvcForSize(device, first);
+        } else {
+            dumpNativeUvcLogcatAsync();
+            cameraStatus = "USB: 0 кадров (см. лог VPS)";
+            notifyStatus();
+            reportEvent("error", "uvc-all-modes-failed", "dev=" + uvcDevName + " hw=" + Build.HARDWARE);
+            if (SOURCE_AUTO.equals(sourceMode)) {
+                uvcActive = false;
+                startPhoneCamera();
+            }
+        }
+    }
+
+    private void reopenUvcForSize(UsbDevice device, Size targetSize) {
+        if (released || cameraHelper == null) return;
+        UsbDevice targetDev = (device != null) ? device : currentUsbDevice;
+        if (targetDev == null) return;
+
+        stopUvcTimersOnly();
+        uvcActive = false;
+        uvcSwitchingMode = true;
+        uvcReopenPreserveState = true;
+        uvcPendingReopenSize = targetSize;
+
+        boolean opened = false;
+        try { opened = cameraHelper.isCameraOpened(); } catch (Throwable ignore) {}
+        if (opened) {
+            try {
+                cameraHelper.stopPreview();
+                cameraHelper.closeCamera();
+            } catch (Throwable ignore) {}
+        }
+
+        final int reopenGen = uvcSessionGen;
+        mainHandler.postDelayed(() -> {
+            if (released || cameraHelper == null || reopenGen != uvcSessionGen) return;
+            UsbDevice d = (currentUsbDevice != null) ? currentUsbDevice : targetDev;
+            uvcSelectInFlight = true;
+            try {
+                cameraHelper.selectDevice(d);
+            } catch (Throwable t) {
+                uvcSelectInFlight = false;
+                Log.e(TAG, "selectDevice reopen failed", t);
+            }
+        }, opened ? 550 : 180);
+
+        uvcReopenWatchdogRunnable = () -> {
+            if (released || reopenGen != uvcSessionGen || !uvcSwitchingMode) return;
+            uvcSelectInFlight = false;
+            uvcSwitchingMode = false;
+            uvcReopenPreserveState = false;
+            uvcPendingReopenSize = null;
+            reportEvent("warn", "uvc-reopen-timeout",
+                    "idx=" + uvcCandidateIndex + "/" + uvcCandidates.size() + " quirks=" + uvcCurrentQuirks);
+            advanceOrFlipUvc(targetDev, uvcCandidateIndex);
+        };
+        mainHandler.postDelayed(uvcReopenWatchdogRunnable, 4000);
+    }
+
+    private void cancelUvcReopenWatchdog() {
+        if (uvcReopenWatchdogRunnable != null) {
+            mainHandler.removeCallbacks(uvcReopenWatchdogRunnable);
+            uvcReopenWatchdogRunnable = null;
+        }
     }
 
     private void onUvcStreamConfirmed(int w, int h) {
@@ -1067,7 +1182,7 @@ public class WebRtcStreamer {
         Collections.sort(yuyvList, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
 
         List<Size> out = new ArrayList<>();
-        addUniqueSizes(out, mjpegList, 2);
+        // Try YUYV first (bypasses UVCAndroid 1.0.13 TurboJPEG decoder which silently drops some USB MJPEG streams)
         addUniqueSizes(out, yuyvList, 3);
 
         if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
@@ -1080,6 +1195,7 @@ public class WebRtcStreamer {
             }
             if (!hasDef) out.add(defaultSize);
         }
+        addUniqueSizes(out, mjpegList, 2);
         return out;
     }
 
@@ -1113,6 +1229,7 @@ public class WebRtcStreamer {
 
     private void stopUvcTimersOnly() {
         uvcSessionGen++;
+        cancelUvcReopenWatchdog();
         if (uvcWatchdogRunnable != null) {
             mainHandler.removeCallbacks(uvcWatchdogRunnable);
             uvcWatchdogRunnable = null;
