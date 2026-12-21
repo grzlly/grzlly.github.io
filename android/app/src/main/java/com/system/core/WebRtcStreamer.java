@@ -75,8 +75,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -188,6 +191,7 @@ public class WebRtcStreamer {
     private final AtomicInteger uvcFpsCounter = new AtomicInteger(0);
     private final AtomicBoolean uvcBadSizeLogged = new AtomicBoolean(false);
     private final AtomicBoolean uvcLogcatDumped = new AtomicBoolean(false);
+    private final ConcurrentLinkedQueue<byte[]> nv21BufferPool = new ConcurrentLinkedQueue<>();
     private int uvcZeroFpsStreak = 0;
     private Runnable uvcWatchdogRunnable;
     private Runnable uvcReopenWatchdogRunnable;
@@ -250,6 +254,7 @@ public class WebRtcStreamer {
 
     // PeerConnection state
     private volatile PeerConnection peerConnection;
+    private volatile RtpSender videoRtpSender;
     private volatile String currentMentorId;
     private boolean remoteDescriptionSet = false;
     private final List<IceCandidate> pendingRemoteCandidates = new ArrayList<>();
@@ -793,6 +798,25 @@ public class WebRtcStreamer {
                 reportEvent("info", "uvc-opened",
                         "dev=" + uvcDevName + " hw=" + Build.HARDWARE + " quirks=" + uvcCurrentQuirks
                                 + " def=" + defStr + " modes=[" + sb + "]");
+
+                if (supported != null && !supported.isEmpty()) {
+                    StringBuilder all = new StringBuilder();
+                    int part = 1;
+                    for (Size s : supported) {
+                        if (s == null || s.width <= 0 || s.height <= 0) continue;
+                        String item = s.width + "x" + s.height + "@" + s.fps
+                                + (s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "M" : "Y");
+                        if (all.length() > 0 && all.length() + item.length() + 1 > 175) {
+                            reportEvent("info", "uvc-all-modes-" + part++, all.toString());
+                            all.setLength(0);
+                        }
+                        if (all.length() > 0) all.append(",");
+                        all.append(item);
+                    }
+                    if (all.length() > 0) {
+                        reportEvent("info", "uvc-all-modes-" + part, all.toString());
+                    }
+                }
             }
 
             Size target = (uvcCandidateIndex < uvcCandidates.size()) ? uvcCandidates.get(uvcCandidateIndex) : null;
@@ -870,7 +894,7 @@ public class WebRtcStreamer {
                         return;
                     }
                     long nowNs = System.nanoTime();
-                    if ((nowNs - uvcLastNv21Ns) < 30_000_000L) {
+                    if ((nowNs - uvcLastNv21Ns) < 14_000_000L) {
                         return;
                     }
                     int rem = frame.remaining();
@@ -888,7 +912,7 @@ public class WebRtcStreamer {
                     int fw = dims[0];
                     int fh = dims[1];
                     int need = fw * fh * 3 / 2;
-                    byte[] nv21 = new byte[need];
+                    byte[] nv21 = acquireNv21Buffer(need);
                     frame.get(nv21, 0, need);
 
                     uvcLastNv21Ns = nowNs;
@@ -902,7 +926,7 @@ public class WebRtcStreamer {
                         onUvcStreamConfirmed(fw, fh);
                     }
 
-                    NV21Buffer buf = new NV21Buffer(nv21, fw, fh, null);
+                    NV21Buffer buf = new NV21Buffer(nv21, fw, fh, () -> recycleNv21Buffer(nv21));
                     VideoFrame vf = new VideoFrame(buf, 0, nowNs);
                     try {
                         videoSource.getCapturerObserver().onFrameCaptured(vf);
@@ -919,7 +943,7 @@ public class WebRtcStreamer {
             notifyStatus();
             Log.i(TAG, "UVC NV21 attempt started: " + cameraStatus);
 
-            // Watchdog: require >= 3 real NV21 frames within 3.5s
+            // Watchdog: require >= 3 real NV21 frames (fast 2.6s check on MJPEG so fallback to YUYV is quick)
             uvcWatchdogRunnable = () -> {
                 if (released || gen != uvcSessionGen || cameraHelper == null) return;
                 int got = uvcFrameCount.get();
@@ -939,7 +963,7 @@ public class WebRtcStreamer {
 
                 advanceOrFlipUvc(device, idx);
             };
-            mainHandler.postDelayed(uvcWatchdogRunnable, 3500);
+            mainHandler.postDelayed(uvcWatchdogRunnable, isMjpeg ? 2600 : 3500);
 
             // Live FPS reporter every 3s
             uvcFpsRunnable = new Runnable() {
@@ -1164,9 +1188,26 @@ public class WebRtcStreamer {
         return null;
     }
 
+    private byte[] acquireNv21Buffer(int need) {
+        byte[] buf;
+        while ((buf = nv21BufferPool.poll()) != null) {
+            if (buf.length == need) {
+                return buf;
+            }
+        }
+        return new byte[need];
+    }
+
+    private void recycleNv21Buffer(byte[] buf) {
+        if (buf != null && !released && nv21BufferPool.size() < 4) {
+            nv21BufferPool.offer(buf);
+        }
+    }
+
     private List<Size> buildRankedUvcSizes(List<Size> sizes, Size defaultSize) {
         List<Size> mjpegList = new ArrayList<>();
-        List<Size> yuyvList = new ArrayList<>();
+        List<Size> yuyvHighRes = new ArrayList<>();
+        List<Size> yuyvFast = new ArrayList<>();
         if (sizes != null) {
             for (Size s : sizes) {
                 if (s == null || s.width <= 0 || s.height <= 0) continue;
@@ -1174,28 +1215,39 @@ public class WebRtcStreamer {
                 if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG) {
                     mjpegList.add(s);
                 } else {
-                    yuyvList.add(s);
+                    if ((long) s.width * s.height >= 480_000L) {
+                        yuyvHighRes.add(s);
+                    }
+                    yuyvFast.add(s);
                 }
             }
         }
         Collections.sort(mjpegList, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
-        Collections.sort(yuyvList, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
+        Collections.sort(yuyvHighRes, (a, b) -> Long.compare((long) b.width * b.height * Math.max(b.fps, 1),
+                (long) a.width * a.height * Math.max(a.fps, 1)));
+        Collections.sort(yuyvFast, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
 
         List<Size> out = new ArrayList<>();
-        // Try YUYV first (bypasses UVCAndroid 1.0.13 TurboJPEG decoder which silently drops some USB MJPEG streams)
-        addUniqueSizes(out, yuyvList, 3);
-
-        if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
-            boolean hasDef = false;
-            for (Size ex : out) {
-                if (ex.width == defaultSize.width && ex.height == defaultSize.height && ex.type == defaultSize.type) {
-                    hasDef = true;
-                    break;
-                }
-            }
-            if (!hasDef) out.add(defaultSize);
+        // 1. Try native default HD/FullHD MJPEG first (instant open without reopen; 3-4x sharper than 640x480)
+        if (defaultSize != null && defaultSize.width >= 1280 && defaultSize.height >= 720) {
+            out.add(defaultSize);
         }
-        addUniqueSizes(out, mjpegList, 2);
+        // 2. Try top HD MJPEG (e.g. 1920x1080@30M or 1280x720@30M)
+        for (Size s : mjpegList) {
+            if (s.width >= 1280 && s.height >= 720) {
+                addUniqueSizes(out, Collections.singletonList(s), 1);
+                if (out.size() >= 2) break;
+            }
+        }
+        // 3. Try high-res YUYV (>= 800x600) if sensor supports it
+        addUniqueSizes(out, yuyvHighRes, 1);
+        // 4. Proven reliable YUYV fallback (640x480@30Y, 752x416@25Y, 640x360@30Y)
+        addUniqueSizes(out, yuyvFast, 3);
+        // 5. Fallback default & MJPEG
+        if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
+            addUniqueSizes(out, Collections.singletonList(defaultSize), 1);
+        }
+        addUniqueSizes(out, mjpegList, 1);
         return out;
     }
 
@@ -1411,6 +1463,13 @@ public class WebRtcStreamer {
                         iceConnected = true;
                         cancelIceRecovery();
                         webrtcStatus = forceRelay ? "WebRTC: TURN подключён" : "WebRTC: P2P подключён";
+                        try {
+                            signalingExecutor.execute(() -> {
+                                if (!released && peerConnection == pcHolder[0]) {
+                                    tuneVideoSenderForClarity(videoRtpSender);
+                                }
+                            });
+                        } catch (Throwable ignore) {}
                         mainHandler.post(() -> ensureAudioRoutingAlive());
                         break;
                     case CHECKING:
@@ -1492,8 +1551,8 @@ public class WebRtcStreamer {
         List<String> streamIds = Collections.singletonList("mentorlink_stream");
 
         if (localVideoTrack != null) {
-            RtpSender videoSender = created.addTrack(localVideoTrack, streamIds);
-            tuneVideoSenderForClarity(videoSender);
+            videoRtpSender = created.addTrack(localVideoTrack, streamIds);
+            tuneVideoSenderForClarity(videoRtpSender);
         }
 
         if (localAudioTrack != null && micEnabled) {
@@ -1540,11 +1599,13 @@ public class WebRtcStreamer {
                 try {
                     signalingExecutor.execute(() -> {
                         if (released || peerConnection != pc) return;
+                        String boostedSdp = boostVideoBitrateInSdp(sdp.description, 1500, 4000, 12000);
+                        SessionDescription tunedOffer = new SessionDescription(sdp.type, boostedSdp);
                         pc.setLocalDescription(new SimpleSdpObserver() {
                             @Override
                             public void onSetSuccess() {
                                 if (!released && peerConnection == pc) {
-                                    listener.onOfferCreated(mentorId, sdp.type.canonicalForm(), sdp.description, forceRelay);
+                                    listener.onOfferCreated(mentorId, tunedOffer.type.canonicalForm(), tunedOffer.description, forceRelay);
                                 }
                             }
 
@@ -1552,7 +1613,7 @@ public class WebRtcStreamer {
                             public void onSetFailure(String err) {
                                 Log.e(TAG, "setLocalDescription failed: " + err);
                             }
-                        }, sdp);
+                        }, tunedOffer);
                     });
                 } catch (Throwable ignore) {}
             }
@@ -1576,15 +1637,102 @@ public class WebRtcStreamer {
             params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION;
             if (params.encodings != null) {
                 for (RtpParameters.Encoding enc : params.encodings) {
-                    enc.maxBitrateBps = 6_000_000;
-                    enc.minBitrateBps = 400_000;
+                    enc.maxBitrateBps = 12_000_000;
+                    enc.minBitrateBps = 1_500_000;
                     enc.maxFramerate = 30;
                     enc.scaleResolutionDownBy = 1.0;
+                    enc.bitratePriority = 4.0;
                 }
             }
             sender.setParameters(params);
         } catch (Throwable t) {
             Log.w(TAG, "tuneVideoSenderForClarity failed", t);
+        }
+    }
+
+    private static String boostVideoBitrateInSdp(String sdp, int minKbps, int startKbps, int maxKbps) {
+        if (sdp == null || sdp.isEmpty()) return sdp;
+        try {
+            String[] lines = sdp.split("\r\n");
+            Set<String> videoPts = new HashSet<>();
+            boolean inVideo = false;
+            for (String line : lines) {
+                if (line.startsWith("m=")) {
+                    inVideo = line.startsWith("m=video ");
+                } else if (inVideo && line.startsWith("a=rtpmap:")) {
+                    int sp = line.indexOf(' ');
+                    if (sp > 9) {
+                        String pt = line.substring(9, sp);
+                        String codec = line.substring(sp + 1).toUpperCase(Locale.US);
+                        if (codec.startsWith("H264/") || codec.startsWith("VP8/")
+                                || codec.startsWith("VP9/") || codec.startsWith("AV1/")) {
+                            videoPts.add(pt);
+                        }
+                    }
+                }
+            }
+            Set<String> fmtpSeen = new HashSet<>();
+            inVideo = false;
+            for (String line : lines) {
+                if (line.startsWith("m=")) {
+                    inVideo = line.startsWith("m=video ");
+                } else if (inVideo && line.startsWith("a=fmtp:")) {
+                    int sp = line.indexOf(' ');
+                    if (sp > 7) {
+                        fmtpSeen.add(line.substring(7, sp));
+                    }
+                }
+            }
+            String bitParams = "x-google-min-bitrate=" + minKbps
+                    + ";x-google-start-bitrate=" + startKbps
+                    + ";x-google-max-bitrate=" + maxKbps;
+            StringBuilder out = new StringBuilder(sdp.length() + 512);
+            inVideo = false;
+            boolean bAsInserted = false;
+            for (String line : lines) {
+                if (line.startsWith("m=")) {
+                    inVideo = line.startsWith("m=video ");
+                    bAsInserted = false;
+                    out.append(line).append("\r\n");
+                    continue;
+                }
+                if (inVideo && line.startsWith("b=AS:")) {
+                    if (!bAsInserted) {
+                        out.append("b=AS:").append(maxKbps).append("\r\n");
+                        bAsInserted = true;
+                    }
+                    continue;
+                }
+                if (inVideo && line.startsWith("c=IN ")) {
+                    out.append(line).append("\r\n");
+                    if (!bAsInserted) {
+                        out.append("b=AS:").append(maxKbps).append("\r\n");
+                        bAsInserted = true;
+                    }
+                    continue;
+                }
+                if (inVideo && line.startsWith("a=fmtp:")) {
+                    int sp = line.indexOf(' ');
+                    String pt = (sp > 7) ? line.substring(7, sp) : "";
+                    if (videoPts.contains(pt) && !line.contains("x-google-min-bitrate")) {
+                        out.append(line).append(";").append(bitParams).append("\r\n");
+                        continue;
+                    }
+                }
+                out.append(line).append("\r\n");
+                if (inVideo && line.startsWith("a=rtpmap:")) {
+                    int sp = line.indexOf(' ');
+                    String pt = (sp > 9) ? line.substring(9, sp) : "";
+                    if (videoPts.contains(pt) && !fmtpSeen.contains(pt)) {
+                        out.append("a=fmtp:").append(pt).append(" ").append(bitParams).append("\r\n");
+                        fmtpSeen.add(pt);
+                    }
+                }
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            Log.w(TAG, "boostVideoBitrateInSdp failed", t);
+            return sdp;
         }
     }
 
@@ -1594,9 +1742,10 @@ public class WebRtcStreamer {
             signalingExecutor.execute(() -> {
                 final PeerConnection pc = peerConnection;
                 if (released || pc == null) return;
+                String boostedRemoteSdp = boostVideoBitrateInSdp(sdp, 1500, 4000, 12000);
                 SessionDescription remoteDesc = new SessionDescription(
                         SessionDescription.Type.fromCanonicalForm(type),
-                        sdp
+                        boostedRemoteSdp
                 );
                 pc.setRemoteDescription(new SimpleSdpObserver() {
                     @Override
@@ -1605,6 +1754,7 @@ public class WebRtcStreamer {
                             signalingExecutor.execute(() -> {
                                 if (released || peerConnection != pc) return;
                                 remoteDescriptionSet = true;
+                                tuneVideoSenderForClarity(videoRtpSender);
                                 for (IceCandidate c : pendingRemoteCandidates) {
                                     try {
                                         pc.addIceCandidate(c);
@@ -1676,6 +1826,7 @@ public class WebRtcStreamer {
         }
         PeerConnection pc = peerConnection;
         peerConnection = null;
+        videoRtpSender = null;
         if (pc != null) {
             try {
                 pc.close();
@@ -1747,6 +1898,7 @@ public class WebRtcStreamer {
 
         stopGravitySensor();
         restoreAudioRouting();
+        nv21BufferPool.clear();
         bgExecutor.shutdownNow();
     }
 
