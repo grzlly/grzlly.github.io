@@ -36,6 +36,7 @@ import com.herohan.uvcapp.ICameraHelper;
 import com.serenegiant.usb.IFrameCallback;
 import com.serenegiant.usb.Size;
 import com.serenegiant.usb.UVCCamera;
+import com.serenegiant.usb.UVCControl;
 import com.serenegiant.usb.UVCParam;
 
 import org.webrtc.AudioSource;
@@ -122,7 +123,7 @@ public class WebRtcStreamer {
 
     private EglBase eglBase;
     private PeerConnectionFactory factory;
-    private VideoSource videoSource;
+    private volatile VideoSource videoSource;
     private VideoTrack localVideoTrack;
     private AudioSource audioSource;
     private AudioTrack localAudioTrack;
@@ -186,6 +187,7 @@ public class WebRtcStreamer {
     private volatile int uvcCurrentW = 1280;
     private volatile int uvcCurrentH = 720;
     private volatile int uvcCurrentFps = 30;
+    private volatile int uvcLiveFps = 0;
     private volatile boolean uvcCurrentMjpeg = true;
     private volatile String uvcDevName = "USB UVC";
     private final AtomicInteger uvcFrameCount = new AtomicInteger(0);
@@ -368,8 +370,9 @@ public class WebRtcStreamer {
         lastSentCssDeg = deg;
         String src = uvcActive ? "usb" : "phone";
         String msg = String.format(Locale.US,
-                "{\"t\":\"ori\",\"src\":\"%s\",\"deg\":%.1f,\"flat\":%s}",
-                src, deg, phoneFlat ? "true" : "false");
+                "{\"t\":\"ori\",\"src\":\"%s\",\"deg\":%.1f,\"flat\":%s,\"uvcW\":%d,\"uvcH\":%d,\"uvcM\":%s,\"uvcFps\":%d}",
+                src, deg, phoneFlat ? "true" : "false",
+                uvcCurrentW, uvcCurrentH, uvcCurrentMjpeg ? "true" : "false", uvcLiveFps);
         try {
             byte[] bytes = msg.getBytes(StandardCharsets.UTF_8);
             ch.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
@@ -904,7 +907,8 @@ public class WebRtcStreamer {
             cameraHelper.setFrameCallback(new IFrameCallback() {
                 @Override
                 public void onFrame(ByteBuffer frame) {
-                    if (released || videoSource == null || gen != uvcSessionGen || frame == null) {
+                    VideoSource vs = videoSource;
+                    if (released || vs == null || gen != uvcSessionGen || frame == null) {
                         return;
                     }
                     long nowNs = System.nanoTime();
@@ -943,7 +947,9 @@ public class WebRtcStreamer {
                     NV21Buffer buf = new NV21Buffer(nv21, fw, fh, () -> recycleNv21Buffer(nv21));
                     VideoFrame vf = new VideoFrame(buf, 0, nowNs);
                     try {
-                        videoSource.getCapturerObserver().onFrameCaptured(vf);
+                        if (!released) {
+                            vs.getCapturerObserver().onFrameCaptured(vf);
+                        }
                     } finally {
                         vf.release();
                     }
@@ -986,10 +992,12 @@ public class WebRtcStreamer {
                     if (released || gen != uvcSessionGen || !uvcActive) return;
                     int frames3s = uvcFpsCounter.getAndSet(0);
                     int liveFps = Math.round(frames3s / 3.0f);
+                    uvcLiveFps = liveFps;
                     if (uvcConfirmedAlive) {
                         cameraStatus = uvcDevName + ": " + uvcCurrentW + "×" + uvcCurrentH
                                 + " (NV21 • " + liveFps + " fps)";
                         notifyStatus();
+                        maybeSendOrientationTelemetry(true);
                         if (frames3s == 0) {
                             uvcZeroFpsStreak++;
                             if (uvcZeroFpsStreak >= 3) {
@@ -1168,13 +1176,62 @@ public class WebRtcStreamer {
 
     private void onUvcStreamConfirmed(int w, int h) {
         reportEvent("info", "uvc-first-frame",
-                "dev=" + uvcDevName + " " + w + "x" + h + " pipe=NV21 quirks=" + uvcCurrentQuirks);
+                "dev=" + uvcDevName + " " + w + "x" + h
+                        + (uvcCurrentMjpeg ? "M" : "Y") + " pipe=NV21 quirks=" + uvcCurrentQuirks);
         mainHandler.post(() -> {
             if (released || !uvcActive) return;
+            applyOptimalUvcControls();
             cameraStatus = uvcDevName + ": " + w + "×" + h + " (NV21 • OK)";
             notifyStatus();
             maybeSendOrientationTelemetry(true);
         });
+    }
+
+    private void applyOptimalUvcControls() {
+        try {
+            if (cameraHelper == null || !cameraHelper.isCameraOpened()) return;
+            UVCControl ctrl = (cameraHelper instanceof CameraHelper)
+                    ? ((CameraHelper) cameraHelper).getUVCControl()
+                    : null;
+            if (ctrl == null) return;
+            StringBuilder info = new StringBuilder();
+            try {
+                if (ctrl.isPowerlineFrequencyEnable()) {
+                    // 1 = 50 Hz anti-flicker (RU/EU indoor mains lighting)
+                    ctrl.setPowerlineFrequency(1);
+                    info.append("pl=50Hz ");
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isAutoExposurePriorityEnable()) {
+                    // 0 = constant framerate (prevents low-light FPS halving 30->15)
+                    ctrl.setAutoExposurePriority(0);
+                    info.append("aePrio=0 ");
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isFocusAutoEnable()) {
+                    ctrl.setFocusAuto(true);
+                    info.append("af=1 ");
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isSharpnessEnable()) {
+                    int curSharp = ctrl.getSharpnessPercent();
+                    info.append("sharp=").append(curSharp);
+                    if (curSharp >= 0 && curSharp < 55) {
+                        ctrl.setSharpnessPercent(60);
+                        info.append("->60");
+                    }
+                    info.append(" ");
+                }
+            } catch (Throwable ignore) {}
+            if (info.length() > 0) {
+                reportEvent("info", "uvc-ctrl", info.toString().trim());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "applyOptimalUvcControls failed", t);
+        }
     }
 
     private int[] resolveNv21Dims(int byteCount, int expectedW, int expectedH) {
@@ -1221,6 +1278,10 @@ public class WebRtcStreamer {
     public void switchUvcMode(final int reqW, final int reqH, final boolean preferMjpeg) {
         mainHandler.post(() -> {
             if (released || cameraHelper == null || currentUsbDevice == null || reqW <= 0 || reqH <= 0) return;
+            if (uvcSwitchingMode) {
+                Log.i(TAG, "Ignoring concurrent switchUvcMode while reopen is in flight");
+                return;
+            }
             int wantType = preferMjpeg ? UVCCamera.UVC_VS_FRAME_MJPEG : UVCCamera.UVC_VS_FRAME_UNCOMPRESSED;
             Size best = null;
             long bestDiff = Long.MAX_VALUE;
@@ -1252,7 +1313,11 @@ public class WebRtcStreamer {
                 }
             }
             if (foundIdx < 0) {
-                uvcCandidates.add(0, best);
+                if (uvcCandidates.size() >= 12) {
+                    uvcCandidates.set(0, best);
+                } else {
+                    uvcCandidates.add(0, best);
+                }
                 foundIdx = 0;
             }
             uvcCandidateIndex = foundIdx;
@@ -1514,6 +1579,7 @@ public class WebRtcStreamer {
         if (released || factory == null) return;
         this.currentMentorId = mentorId;
         this.lastOfferForceRelay = forceRelay;
+        this.fallbackEnabled = false;
         cancelIceRecovery();
         closePeerConnectionInternal();
         mainHandler.post(this::ensureAudioRoutingAlive);
@@ -1539,7 +1605,7 @@ public class WebRtcStreamer {
 
             @Override
             public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
-                if (released || pcHolder[0] != peerConnection) return;
+                if (released || peerConnection == null || pcHolder[0] != peerConnection) return;
                 Log.i(TAG, "ICE state: " + state);
                 switch (state) {
                     case CONNECTED:
@@ -1560,6 +1626,7 @@ public class WebRtcStreamer {
                         webrtcStatus = "WebRTC: поиск маршрута...";
                         break;
                     case DISCONNECTED:
+                        iceConnected = false;
                         webrtcStatus = "WebRTC: нестабильно...";
                         scheduleIceRecovery(pcHolder[0], 5500L);
                         break;
@@ -1587,7 +1654,7 @@ public class WebRtcStreamer {
 
             @Override
             public void onIceCandidate(IceCandidate candidate) {
-                if (released || pcHolder[0] != peerConnection) return;
+                if (released || peerConnection == null || pcHolder[0] != peerConnection) return;
                 String targetMentor = currentMentorId;
                 if (targetMentor != null && candidate != null) {
                     listener.onIceCandidate(
@@ -1937,8 +2004,9 @@ public class WebRtcStreamer {
         } catch (Throwable ignore) {}
         signalingExecutor.shutdownNow();
 
-        mainHandler.post(() -> {
+        Runnable stopCameras = () -> {
             stopUvcTimersOnly();
+            cancelIceRecovery();
             if (cameraHelper != null) {
                 try {
                     cameraHelper.stopPreview();
@@ -1948,7 +2016,22 @@ public class WebRtcStreamer {
                 cameraHelper = null;
             }
             stopPhoneCamera();
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stopCameras.run();
+        } else {
+            CountDownLatch camLatch = new CountDownLatch(1);
+            mainHandler.post(() -> {
+                try {
+                    stopCameras.run();
+                } finally {
+                    camLatch.countDown();
+                }
+            });
+            try {
+                camLatch.await(1500, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignore) {}
+        }
 
         synchronized (this) {
             if (localVideoTrack != null) {
