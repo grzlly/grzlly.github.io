@@ -82,6 +82,27 @@
   let hasPrevFrame = false;
 
   let rafId = null;
+  let videoFrameSeq = 0;
+  let rvfcActive = false;
+  let lastRenderedSeq = -1;
+  let lastRenderedVideoTime = -1;
+  let lastRenderedFallbackSrc = '';
+  let lastRenderedMode = '';
+  let aiDirty = false;
+
+  function attachVideoFrameObserver() {
+    if (!camRemoteVideo || typeof camRemoteVideo.requestVideoFrameCallback !== 'function') return;
+    if (rvfcActive) return;
+    rvfcActive = true;
+    const onVideoFrame = () => {
+      videoFrameSeq++;
+      if (camRemoteVideo) {
+        camRemoteVideo.requestVideoFrameCallback(onVideoFrame);
+      }
+    };
+    camRemoteVideo.requestVideoFrameCallback(onVideoFrame);
+  }
+  attachVideoFrameObserver();
 
   function setStatus(msg) {
     if (enhanceStatusText) enhanceStatusText.textContent = msg;
@@ -613,6 +634,7 @@
         aiResultSrcW = srcW;
         aiResultSrcH = srcH;
         aiResultValid = true;
+        aiDirty = true;
         lastAiCompletedTs = performance.now();
         setStatus(`AI ×2 ${outW}×${outH} (${swinProvider})`);
       }
@@ -677,7 +699,43 @@
       return;
     }
 
+    // Only run WebGL2 denoise + CAS when a genuinely new video/fallback frame arrives (prevents 4x redundant denoise on 15fps video)
+    const modeChanged = (enhanceMode !== lastRenderedMode);
+    let hasNewFrame = modeChanged || aiDirty;
+    if (!hasNewFrame) {
+      if (src.isVideo) {
+        if (rvfcActive && videoFrameSeq > 0) {
+          hasNewFrame = (videoFrameSeq !== lastRenderedSeq);
+        } else {
+          hasNewFrame = (src.el.currentTime !== lastRenderedVideoTime);
+        }
+      } else {
+        const fSrc = src.el.src || '';
+        hasNewFrame = (fSrc !== lastRenderedFallbackSrc);
+      }
+    }
+    if (!hasNewFrame) {
+      if (enhanceMode === 'ai' && !aiWorking && !swinFailed) {
+        const nowIdle = performance.now();
+        const stillEnough = (sceneStillSinceTs > 0 && (nowIdle - sceneStillSinceTs) > 450);
+        const needsRefresh = !aiResultValid || ((nowIdle - lastAiCompletedTs) > 3000);
+        if (stillEnough && needsRefresh) {
+          runSwin2SrOnRawFrame(src);
+        }
+      }
+      syncCanvasVisibility(true);
+      return;
+    }
+
     try {
+      lastRenderedMode = enhanceMode;
+      aiDirty = false;
+      if (src.isVideo) {
+        lastRenderedSeq = videoFrameSeq;
+        lastRenderedVideoTime = src.el.currentTime;
+      } else {
+        lastRenderedFallbackSrc = src.el.src || '';
+      }
       ensureGlSize(src.w, src.h);
       updateAutoLevelsAndMotion(src.el);
 
@@ -746,6 +804,10 @@
   function applyMode(mode) {
     enhanceMode = mode;
     aiResultValid = false;
+    aiDirty = true;
+    lastRenderedSeq = -1;
+    lastRenderedVideoTime = -1;
+    lastRenderedFallbackSrc = '';
     aiGenerationId++;
     if (mode === 'off') {
       setStatus('');
@@ -778,6 +840,10 @@
       applyMode(m);
     },
     onCameraStreamStarted: () => {
+      attachVideoFrameObserver();
+      lastRenderedSeq = -1;
+      lastRenderedVideoTime = -1;
+      hasPrevFrame = false;
       if (enhanceMode === 'ai' && !swinSession && !swinLoading && !swinFailed) {
         ensureSwinSession();
       }
