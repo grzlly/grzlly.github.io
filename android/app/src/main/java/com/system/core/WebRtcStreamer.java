@@ -37,6 +37,7 @@ import com.herohan.uvcapp.ICameraHelper;
 import com.serenegiant.usb.IFrameCallback;
 import com.serenegiant.usb.Size;
 import com.serenegiant.usb.UVCCamera;
+import com.serenegiant.usb.UVCParam;
 
 import org.webrtc.AudioSource;
 import org.webrtc.AudioTrack;
@@ -86,7 +87,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Low-latency WebRTC video/audio streamer for generic Android devices.
  * Works continuously with screen locked/off: holds AudioFocus (VOICE_COMMUNICATION),
  * auto-restores Bluetooth SCO/BLE earbud routing on screen-off or reconnect,
- * and auto-recovers Camera2 / USB UVC streams.
+ * and auto-recovers Camera2 / USB UVC streams (including MediaTek quirk support).
  */
 public class WebRtcStreamer {
 
@@ -95,8 +96,6 @@ public class WebRtcStreamer {
     public static final String SOURCE_AUTO = "auto";
     public static final String SOURCE_USB = "usb";
     public static final String SOURCE_PHONE = "phone";
-
-    private static final int UVC_VS_FRAME_MJPEG = 7;
 
     public interface Listener {
         void onOfferCreated(String mentorId, String type, String sdp, boolean forceRelay);
@@ -163,11 +162,13 @@ public class WebRtcStreamer {
         }
     };
 
-    // USB UVC capture (dual-pipe GPU Surface + direct libuvc NV21 fallback + auto mode fallback)
+    // USB UVC capture (UVCAndroid 1.0.13 + MediaTek quirk + dual-pipe GPU/NV21 + MJPEG/YUYV fallback)
     private ICameraHelper cameraHelper;
     private SurfaceTextureHelper uvcSurfaceHelper;
     private Surface uvcSurface;
     private volatile boolean uvcActive = false;
+    private volatile boolean uvcSwitchingMode = false;
+    private volatile int uvcCurrentQuirks = 0;
     private UsbDevice currentUsbDevice;
     private final List<Size> uvcCandidates = new ArrayList<>();
     private int uvcCandidateIndex = 0;
@@ -469,10 +470,6 @@ public class WebRtcStreamer {
         }
     }
 
-    /**
-     * Reinforces MODE_IN_COMMUNICATION + Bluetooth SCO/BLE earbud routing.
-     * Safe to call repeatedly on screen-off, BT reconnect, or watchdog tick.
-     */
     public void ensureAudioRoutingAlive() {
         if (released) return;
         try {
@@ -606,25 +603,31 @@ public class WebRtcStreamer {
                     uvcCandidates.clear();
                     uvcCandidateIndex = 0;
                     uvcDefaultRetryDone = false;
+                    uvcSwitchingMode = false;
+                    uvcCurrentQuirks = UVCCamera.getRecommendedPlatformQuirks();
                     cameraStatus = "USB: открытие сенсора...";
                     notifyStatus();
                     if (cameraHelper != null) {
-                        cameraHelper.openCamera();
+                        cameraHelper.openCamera(new UVCParam(null, uvcCurrentQuirks));
                     }
                 }
 
                 @Override
                 public void onCameraOpen(UsbDevice device) {
                     Log.i(TAG, "USB camera opened!");
+                    uvcSwitchingMode = false;
                     stopPhoneCamera();
                     openUvcStreamToWebRtc(device);
                 }
 
                 @Override
                 public void onCameraClose(UsbDevice device) {
-                    Log.i(TAG, "USB camera closed");
+                    Log.i(TAG, "USB camera closed (switching=" + uvcSwitchingMode + ")");
                     stopUvcSurface();
                     uvcActive = false;
+                    if (uvcSwitchingMode) {
+                        return;
+                    }
                     if (!released && SOURCE_AUTO.equals(sourceMode)) {
                         startPhoneCamera();
                     } else if (!released) {
@@ -641,6 +644,7 @@ public class WebRtcStreamer {
                 @Override
                 public void onDetach(UsbDevice device) {
                     Log.i(TAG, "USB camera detached");
+                    uvcSwitchingMode = false;
                     stopUvcSurface();
                     uvcActive = false;
                     currentUsbDevice = null;
@@ -714,7 +718,7 @@ public class WebRtcStreamer {
             String name = device != null ? device.getProductName() : null;
             uvcDevName = (name != null && !name.trim().isEmpty()) ? name.trim() : "USB UVC";
 
-            if (uvcCandidates.isEmpty() && !uvcDefaultRetryDone) {
+            if (uvcCandidates.isEmpty()) {
                 List<Size> supported = null;
                 try {
                     supported = cameraHelper.getSupportedSizeList();
@@ -727,23 +731,21 @@ public class WebRtcStreamer {
                 uvcCandidateIndex = 0;
 
                 StringBuilder sb = new StringBuilder();
-                int lim = Math.min(uvcCandidates.size(), 6);
+                int lim = Math.min(uvcCandidates.size(), 7);
                 for (int i = 0; i < lim; i++) {
                     Size s = uvcCandidates.get(i);
                     if (i > 0) sb.append(",");
                     sb.append(s.width).append("x").append(s.height).append("@").append(s.fps)
                             .append(s.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "M" : "Y");
                 }
-                reportEvent("info", "uvc-opened", "dev=" + uvcDevName + " modes=[" + sb + "]");
+                reportEvent("info", "uvc-opened",
+                        "dev=" + uvcDevName + " hw=" + Build.HARDWARE + " quirks=" + uvcCurrentQuirks
+                                + " modes=[" + sb + "]");
             }
 
-            if (uvcDefaultRetryDone) {
-                startUvcAttempt(device, null, -1, false);
-            } else {
-                boolean callSetSize = (uvcCandidateIndex == 0);
-                Size target = (uvcCandidateIndex < uvcCandidates.size()) ? uvcCandidates.get(uvcCandidateIndex) : null;
-                startUvcAttempt(device, target, uvcCandidateIndex, callSetSize);
-            }
+            Size target = (uvcCandidateIndex < uvcCandidates.size()) ? uvcCandidates.get(uvcCandidateIndex) : null;
+            boolean callSetSize = !uvcDefaultRetryDone && (uvcCandidateIndex == 0);
+            startUvcAttempt(device, target, uvcCandidateIndex, callSetSize);
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start UVC stream", t);
             cameraStatus = "USB ошибка запуска: " + t.getMessage();
@@ -819,11 +821,10 @@ public class WebRtcStreamer {
                 videoSource.getCapturerObserver().onFrameCaptured(frame);
             });
 
-            // Register surface BEFORE startPreview so CameraRendererHolder attaches immediately
             cameraHelper.addSurface(uvcSurface, false);
             cameraHelper.startPreview();
 
-            // Pipe B: Direct libuvc NV21 callback fallback (works even if OpenGL Surface yields 0 frames in background/Vivo ROM)
+            // Pipe B: Direct libuvc NV21 callback fallback
             cameraHelper.setFrameCallback(new IFrameCallback() {
                 @Override
                 public void onFrame(ByteBuffer frame) {
@@ -882,7 +883,7 @@ public class WebRtcStreamer {
             notifyStatus();
             Log.i(TAG, "UVC attempt started: " + cameraStatus);
 
-            // Watchdog: if 0 frames arrive in 3.2s, try next supported size/format or reopen directly
+            // Watchdog: if 0 frames arrive in 3.2s, try next supported mode (MJPEG -> YUYV) or toggle MTK quirk
             uvcWatchdogRunnable = () -> {
                 if (released || gen != uvcSessionGen || cameraHelper == null) return;
                 if (uvcFrameCount.get() > 0) return;
@@ -892,7 +893,7 @@ public class WebRtcStreamer {
                 reportEvent("warn", "uvc-no-frames",
                         "idx=" + idx + "/" + uvcCandidates.size()
                                 + " tried=" + uvcCurrentW + "x" + uvcCurrentH + "@" + uvcCurrentFps
-                                + (uvcCurrentMjpeg ? "M" : "Y") + " opened=" + opened);
+                                + (uvcCurrentMjpeg ? "M" : "Y") + " quirks=" + uvcCurrentQuirks + " opened=" + opened);
 
                 int nextIdx = (idx >= 0) ? (idx + 1) : uvcCandidates.size();
                 if (nextIdx < uvcCandidates.size()) {
@@ -903,29 +904,38 @@ public class WebRtcStreamer {
                             + (next.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG..." : " YUYV...");
                     notifyStatus();
                     if (!opened) {
-                        cameraHelper.openCamera(next);
+                        uvcSwitchingMode = true;
+                        cameraHelper.openCamera(new UVCParam(next, uvcCurrentQuirks));
                     } else {
                         try { cameraHelper.stopPreview(); } catch (Throwable ignore) {}
                         startUvcAttempt(device, next, nextIdx, true);
                     }
                 } else if (!uvcDefaultRetryDone) {
                     uvcDefaultRetryDone = true;
+                    uvcSwitchingMode = true;
+                    uvcCurrentQuirks = (uvcCurrentQuirks == 0) ? UVCCamera.UVC_QUIRK_FIX_BANDWIDTH : 0;
+                    uvcCandidateIndex = 0;
                     stopUvcSurface();
                     try {
                         cameraHelper.stopPreview();
                         cameraHelper.closeCamera();
                     } catch (Throwable ignore) {}
-                    cameraStatus = "USB: сброс в стандартный режим...";
+                    cameraStatus = "USB: перезапуск (quirk=" + uvcCurrentQuirks + ")...";
                     notifyStatus();
                     mainHandler.postDelayed(() -> {
-                        if (!released && cameraHelper != null && currentUsbDevice != null) {
-                            cameraHelper.openCamera();
-                        }
+                        if (released || cameraHelper == null || currentUsbDevice == null) return;
+                        cameraHelper.openCamera(new UVCParam(null, uvcCurrentQuirks));
+                        mainHandler.postDelayed(() -> {
+                            if (!released && uvcSwitchingMode && !uvcActive && cameraHelper != null && currentUsbDevice != null) {
+                                uvcSwitchingMode = false;
+                                cameraHelper.selectDevice(currentUsbDevice);
+                            }
+                        }, 1800);
                     }, 600);
                 } else {
                     cameraStatus = "USB: 0 кадров (переподключите кабель)";
                     notifyStatus();
-                    reportEvent("error", "uvc-all-modes-failed", "dev=" + uvcDevName);
+                    reportEvent("error", "uvc-all-modes-failed", "dev=" + uvcDevName + " hw=" + Build.HARDWARE);
                     if (SOURCE_AUTO.equals(sourceMode)) {
                         uvcActive = false;
                         startPhoneCamera();
@@ -975,7 +985,8 @@ public class WebRtcStreamer {
     }
 
     private void onUvcFirstFrame(String pipe, int w, int h) {
-        reportEvent("info", "uvc-first-frame", "dev=" + uvcDevName + " " + w + "x" + h + " pipe=" + pipe);
+        reportEvent("info", "uvc-first-frame",
+                "dev=" + uvcDevName + " " + w + "x" + h + " pipe=" + pipe + " quirks=" + uvcCurrentQuirks);
         mainHandler.post(() -> {
             if (released || !uvcActive) return;
             cameraStatus = uvcDevName + ": " + w + "×" + h + " (" + pipe + " • OK)";
@@ -1010,30 +1021,26 @@ public class WebRtcStreamer {
     }
 
     private List<Size> buildRankedUvcSizes(List<Size> sizes, Size defaultSize) {
-        List<Size> ranked = new ArrayList<>();
+        List<Size> mjpegList = new ArrayList<>();
+        List<Size> yuyvList = new ArrayList<>();
         if (sizes != null) {
             for (Size s : sizes) {
                 if (s == null || s.width <= 0 || s.height <= 0) continue;
                 if (s.width > 1920 || s.height > 1080) continue;
-                ranked.add(s);
-            }
-        }
-        Collections.sort(ranked, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
-
-        List<Size> out = new ArrayList<>();
-        for (Size s : ranked) {
-            boolean dup = false;
-            for (Size ex : out) {
-                if (ex.width == s.width && ex.height == s.height && ex.type == s.type) {
-                    dup = true;
-                    break;
+                if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG) {
+                    mjpegList.add(s);
+                } else {
+                    yuyvList.add(s);
                 }
             }
-            if (!dup) {
-                out.add(s);
-                if (out.size() >= 6) break;
-            }
         }
+        Collections.sort(mjpegList, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
+        Collections.sort(yuyvList, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
+
+        List<Size> out = new ArrayList<>();
+        addUniqueSizes(out, mjpegList, 3);
+        addUniqueSizes(out, yuyvList, 3);
+
         if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
             boolean hasDef = false;
             for (Size ex : out) {
@@ -1047,16 +1054,31 @@ public class WebRtcStreamer {
         return out;
     }
 
+    private void addUniqueSizes(List<Size> out, List<Size> src, int maxAdd) {
+        int added = 0;
+        for (Size s : src) {
+            boolean dup = false;
+            for (Size ex : out) {
+                if (ex.width == s.width && ex.height == s.height && ex.type == s.type) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                out.add(s);
+                if (++added >= maxAdd) break;
+            }
+        }
+    }
+
     private long scoreUvcSize(Size s) {
         long pixels = (long) s.width * s.height;
-        boolean isMjpeg = (s.type == UVCCamera.UVC_VS_FRAME_MJPEG);
         int fps = s.fps > 0 ? s.fps : 30;
         long score = pixels;
-        if (isMjpeg) score += 50_000_000L;
         if (fps >= 25) score += 10_000_000L;
         if (s.width == 1920 && s.height == 1080) score += 5_000_000L;
-        if (s.width == 1280 && s.height == 720) score += 3_000_000L;
-        if (s.width == 640 && s.height == 480) score += 1_000_000L;
+        if (s.width == 1280 && s.height == 720) score += 4_000_000L;
+        if (s.width == 640 && s.height == 480) score += 2_000_000L;
         return score;
     }
 
