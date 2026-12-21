@@ -80,7 +80,7 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.10";
+    private static final String APP_VERSION = "2.11";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private volatile String activeMentorId;
@@ -814,7 +814,7 @@ public class MentorService extends Service {
                     payload.put("device", Build.MODEL);
                     payload.put("level", level);
                     payload.put("event", event);
-                    payload.put("detail", detail != null ? detail.substring(0, Math.min(detail.length(), 300)) : "");
+                    payload.put("detail", detail != null ? detail.substring(0, Math.min(detail.length(), 480)) : "");
                     payload.put("ts", System.currentTimeMillis());
                     httpJson("POST", FIREBASE_URL + "/messages/ml_logs.json", payload.toString());
                 } catch (Throwable ignore) {}
