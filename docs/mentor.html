@@ -385,6 +385,14 @@
           <span class="angle-pill" id="horizonAngleBadge">+0.0°</span>
           <span class="ai-status-mini" id="horizonStatusText"></span>
           <button class="btn btn-secondary" id="btnHorizonLock" title="Зафиксировать текущий угол">🔓 Фикс</button>
+          <select id="usbModeSelect" title="Разрешение и FPS USB-камеры">
+            <option value="1280x960" selected>📷 USB: 1280×960 (7fps макс.)</option>
+            <option value="1280x720">📷 USB: 1280×720 (7fps HD)</option>
+            <option value="1184x656">📷 USB: 1184×656 (10fps)</option>
+            <option value="960x544">📷 USB: 960×544 (15fps)</option>
+            <option value="800x600">📷 USB: 800×600 (20fps)</option>
+            <option value="640x480">📷 USB: 640×480 (30fps)</option>
+          </select>
           <select id="enhanceModeSelect" title="Обработка чёткости текста на GPU">
             <option value="webgl" selected>⚡ Чёткий текст (WebGL2 60fps)</option>
             <option value="off">Качество: Оригинал (для VSR)</option>
@@ -432,6 +440,6 @@
   <script src="/js/horizon.js?v=20261221a"></script>
   <script src="/js/text_enhance.js?v=20261221a"></script>
   <script src="/js/mentor.js?v=20261221a"></script>
-  <script src="/js/cam_mentor.js?v=20261221a"></script>
+  <script src="/js/cam_mentor.js?v=20261221b"></script>
 </body>
 </html>
