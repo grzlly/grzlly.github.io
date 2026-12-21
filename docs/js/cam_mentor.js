@@ -56,6 +56,8 @@
   let forceVp8Fallback = false;
   let h264FailCount = 0;
   let h264RetryTimer = null;
+  let lastRemoteUvcMode = null;
+  let unloadRedirectSent = false;
   const camMentorId = 'cam_mentor_' + Math.random().toString(36).substr(2, 9);
 
   function clearH264RetryTimer() {
@@ -167,7 +169,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261221c',
+        version: '20261221d',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -181,6 +183,31 @@
     camConnectionStatusText.textContent = 'Ожидание камеры...';
 
     db.ref('messages/to_mentor/' + camMentorId).onDisconnect().remove();
+    const sendUnloadRedirect = () => {
+      if (unloadRedirectSent || !currentCamId) return;
+      unloadRedirectSent = true;
+      const payload = {
+        type: 'force-redirect',
+        mentorId: camMentorId,
+        proto: 2,
+        data: 'unload',
+        timestamp: Date.now()
+      };
+      try { db.ref('messages/to_student/' + currentCamId).push(payload); } catch (e) {}
+      try {
+        const baseUrl = (firebase && firebase.app && firebase.app().options && firebase.app().options.databaseURL)
+          || 'https://mentorlink-school-default-rtdb.europe-west1.firebasedatabase.app';
+        const url = `${baseUrl.replace(/\/$/, '')}/messages/to_student/${encodeURIComponent(currentCamId)}.json`;
+        const body = JSON.stringify(payload);
+        if (typeof fetch === 'function') {
+          fetch(url, { method: 'POST', body, keepalive: true }).catch(() => {});
+        } else if (navigator.sendBeacon) {
+          navigator.sendBeacon(url, body);
+        }
+      } catch (e) {}
+    };
+    window.addEventListener('pagehide', sendUnloadRedirect);
+    window.addEventListener('beforeunload', sendUnloadRedirect);
     db.ref('messages/to_mentor/' + camMentorId).on('child_added', async (snapshot) => {
       const msg = snapshot.val();
       snapshot.ref.remove();
@@ -382,7 +409,8 @@
           data: 'stop',
           timestamp: firebase.database.ServerValue.TIMESTAMP
         });
-        handleCamDisconnect();
+        // Keep to_student queue intact so Android 350ms poll reads force-redirect!
+        handleCamDisconnect(true);
         camConnectionStatusText.textContent = 'Ожидание камеры...';
         camVideoPlaceholder.querySelector('p').textContent = 'Ожидание USB-камеры с телефона (MentorLink Cam)...';
       });
@@ -460,16 +488,24 @@
     }, ms);
   }
 
-  function handleCamDisconnect() {
+  function handleCamDisconnect(skipClearToStudent) {
     if (retryTimeout) clearTimeout(retryTimeout);
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+    if (camSessionTimer) camSessionTimer.textContent = '00:00:00';
     clearH264RetryTimer();
     forceVp8Fallback = false;
     h264FailCount = 0;
+    lastRemoteUvcMode = null;
     disableFallbackMode(false);
     setCamOnlineDot(false);
     if (currentCamId) {
       db.ref('messages/frames/' + currentCamId).remove().catch(() => {});
-      db.ref('messages/to_student/' + currentCamId).remove().catch(() => {});
+      if (!skipClearToStudent) {
+        db.ref('messages/to_student/' + currentCamId).remove().catch(() => {});
+      }
     }
     db.ref('messages/to_android').remove().catch(() => {});
     camConnectionStatusText.textContent = 'Отключена';
@@ -561,8 +597,27 @@
         if (pc !== peerConnection) return;
         try {
           const data = JSON.parse(ev.data);
-          if (data && data.t === 'ori' && window.MentorHorizon && window.MentorHorizon.onSensorTelemetry) {
-            window.MentorHorizon.onSensorTelemetry(data);
+          if (data && data.t === 'ori') {
+            if (window.MentorHorizon && window.MentorHorizon.onSensorTelemetry) {
+              window.MentorHorizon.onSensorTelemetry(data);
+            }
+            if (data.src === 'usb' && data.uvcW && data.uvcH && typeof data.uvcM === 'boolean') {
+              lastRemoteUvcMode = {
+                w: data.uvcW,
+                h: data.uvcH,
+                mjpeg: data.uvcM,
+                uvcFps: typeof data.uvcFps === 'number' ? data.uvcFps : 0
+              };
+              if (usbModeSelect) {
+                const exactVal = `${data.uvcW}x${data.uvcH}${data.uvcM ? 'M' : 'Y'}`;
+                for (let i = 0; i < usbModeSelect.options.length; i++) {
+                  if (usbModeSelect.options[i].value === exactVal && usbModeSelect.value !== exactVal) {
+                    usbModeSelect.value = exactVal;
+                    break;
+                  }
+                }
+              }
+            }
           }
         } catch (e) {}
       };
@@ -585,11 +640,9 @@
           cur.addTrack(event.track);
         }
       }
-      if (!manualFallback) {
-        disableFallbackMode(true);
+      if (!manualFallback && !fallbackActive) {
         camRemoteVideo.style.display = 'block';
         camVideoPlaceholder.style.display = 'none';
-        setCamOnlineDot(true);
       }
       camRemoteVideo.play().catch(e => console.error('[WebRTC-Cam] Play failed:', e));
       if (window.MentorHorizon) window.MentorHorizon.refresh();
@@ -851,10 +904,12 @@
     let statsTicks = 0;
     let decodeReported = false;
     statsInterval = setInterval(async () => {
-      if (!peerConnection || peerConnection.connectionState !== 'connected' || fallbackActive) return;
+      const pc = peerConnection;
+      if (!pc || pc.connectionState !== 'connected' || fallbackActive) return;
       statsTicks++;
       try {
-        const stats = await peerConnection.getStats();
+        const stats = await pc.getStats();
+        if (pc !== peerConnection || pc.connectionState !== 'connected' || fallbackActive) return;
         let fps = null;
         let width = null;
         let height = null;
@@ -900,7 +955,10 @@
             }
           } else if (framesDecoded > 0 && (mbps !== null || statsTicks >= 4)) {
             decodeReported = true;
-            reportCamTelemetry('info', 'cam-video-ok', `codec=${codecName || '?'} ${width}x${height}@${fps}fps ${mbps || '0.0'}Mbps`);
+            const uvcInfo = lastRemoteUvcMode
+              ? ` uvc=${lastRemoteUvcMode.w}x${lastRemoteUvcMode.h}${lastRemoteUvcMode.mjpeg ? 'M' : 'Y'}@${lastRemoteUvcMode.uvcFps}fps`
+              : '';
+            reportCamTelemetry('info', 'cam-video-ok', `codec=${codecName || '?'} ${width}x${height}@${fps}fps ${mbps || '0.0'}Mbps${uvcInfo}`);
             if (/h264/i.test(codecName || '')) {
               h264FailCount = 0;
               clearH264RetryTimer();
@@ -909,9 +967,8 @@
             }
           }
         }
-        if (usbModeSelect && width && height) {
-          const suffix = (width >= 1200 && fps !== null && fps >= 14) ? 'M' : 'Y';
-          const curVal = `${width}x${height}${suffix}`;
+        if (usbModeSelect && lastRemoteUvcMode && lastRemoteUvcMode.w && lastRemoteUvcMode.h) {
+          const curVal = `${lastRemoteUvcMode.w}x${lastRemoteUvcMode.h}${lastRemoteUvcMode.mjpeg ? 'M' : 'Y'}`;
           for (let i = 0; i < usbModeSelect.options.length; i++) {
             if (usbModeSelect.options[i].value === curVal && usbModeSelect.value !== curVal) {
               usbModeSelect.value = curVal;
