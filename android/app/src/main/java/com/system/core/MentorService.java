@@ -80,7 +80,7 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.7";
+    private static final String APP_VERSION = "2.8";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private volatile String activeMentorId;
@@ -304,10 +304,28 @@ public class MentorService extends Service {
                 }
                 if (cameraStatus != null && !cameraStatus.equals(prevCam)) {
                     String low = cameraStatus.toLowerCase(Locale.ROOT);
-                    if (low.contains("ошиб") || low.contains("сбой") || low.contains("нет камеры")) {
+                    if (low.contains("ошиб") || low.contains("сбой") || low.contains("нет камеры") || low.contains("0 кадров")) {
                         reportTelemetry("error", "android-camera", cameraStatus);
+                    } else if (!low.contains("fps)") && (low.contains("usb") || low.contains("камера телефона"))) {
+                        reportTelemetry("info", "android-camera", cameraStatus);
                     }
                 }
+            }
+
+            @Override
+            public void onTelemetryEvent(String level, String event, String detail) {
+                reportTelemetry(level, event, detail);
+            }
+
+            @Override
+            public void onIceRecoveryNeeded(String mentorId, boolean nextForceRelay) {
+                if (!isRunning || streamer == null || mentorId == null) return;
+                long now = System.currentTimeMillis();
+                activeMentorId = mentorId;
+                activeOfferId = "off_" + now + "_" + (int) (Math.random() * 10000);
+                activeSessionTs = now;
+                reportTelemetry("info", "ice-auto-recover", "mentor=" + mentorId + " relay=" + nextForceRelay);
+                streamer.createOfferForMentor(mentorId, nextForceRelay, true);
             }
         });
         streamer.start(sourceMode, micEnabled);
@@ -322,6 +340,8 @@ public class MentorService extends Service {
                     presence.put("kind", "camera");
                     presence.put("lastSeen", System.currentTimeMillis());
                     presence.put("device", Build.MODEL);
+                    presence.put("camStatus", sLastCameraStatus);
+                    presence.put("rtcStatus", sLastWebRtcStatus);
                     httpJson("PUT", FIREBASE_URL + "/students/" + studentId + ".json", presence.toString());
                 } catch (Throwable t) {
                     Log.w(TAG, "Presence update failed", t);
