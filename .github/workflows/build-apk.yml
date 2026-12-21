@@ -3,7 +3,14 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
+
+concurrency:
+  group: build-apk-main
+  cancel-in-progress: true
 
 permissions:
   contents: write
