@@ -29,6 +29,7 @@
   const btnCamDisconnect = document.getElementById('btnCamDisconnect');
   const btnAudioToggle = document.getElementById('btnAudioToggle');
   const btnMicToggle = document.getElementById('btnMicToggle');
+  const usbModeSelect = document.getElementById('usbModeSelect');
 
   const hintsList = document.getElementById('hintsList');
   const hintInput = document.getElementById('hintInput');
@@ -166,7 +167,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261220l',
+        version: '20261221b',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -258,6 +259,28 @@
 
     if (btnSendHint) btnSendHint.addEventListener('click', sendCamHint);
     if (hintInput) hintInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendCamHint(); });
+
+    if (usbModeSelect) {
+      usbModeSelect.addEventListener('change', () => {
+        if (!currentCamId) {
+          toast('Камера не подключена', 'info');
+          return;
+        }
+        const parts = (usbModeSelect.value || '').split('x');
+        const w = parseInt(parts[0], 10);
+        const h = parseInt(parts[1], 10);
+        if (!w || !h) return;
+        const cmdRef = db.ref('messages/to_student/' + currentCamId).push({
+          type: 'set-usb-mode',
+          mentorId: camMentorId,
+          proto: 2,
+          data: { w, h, mjpeg: false },
+          timestamp: firebase.database.ServerValue.TIMESTAMP
+        });
+        setTimeout(() => { cmdRef.remove().catch(() => {}); }, 20000);
+        toast(`Переключение USB-камеры на ${w}×${h}...`, 'info');
+      });
+    }
 
     if (btnAudioToggle) {
       btnAudioToggle.addEventListener('click', () => {
@@ -667,20 +690,94 @@
       }
       pendingCandidates = [];
       const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
+      const boostedAnswer = {
+        type: answer.type,
+        sdp: boostVideoBitrateSdp(answer.sdp, 2000, 5000, 15000)
+      };
+      await pc.setLocalDescription(boostedAnswer);
 
       db.ref('messages/to_student/' + currentCamId).push({
         type: 'webrtc-answer',
         mentorId: camMentorId,
         proto: 2,
         offerId: offerId,
-        data: { type: answer.type, sdp: answer.sdp },
+        data: { type: boostedAnswer.type, sdp: boostedAnswer.sdp },
         timestamp: firebase.database.ServerValue.TIMESTAMP
       });
     } catch (e) {
       console.error('[WebRTC-Cam] handleOffer error:', e);
       reportCamTelemetry('error', 'cam-offer-failed', e && e.message ? e.message : String(e));
       scheduleRetry(3000);
+    }
+  }
+
+  function boostVideoBitrateSdp(sdp, minKbps, startKbps, maxKbps) {
+    if (!sdp) return sdp;
+    try {
+      const lines = sdp.split('\r\n');
+      const videoPts = new Set();
+      let inVideo = false;
+      for (const line of lines) {
+        if (line.startsWith('m=')) inVideo = line.startsWith('m=video ');
+        else if (inVideo && line.startsWith('a=rtpmap:')) {
+          const m = /^a=rtpmap:(\d+)\s+(H264|VP8|VP9|AV1)\//i.exec(line);
+          if (m) videoPts.add(m[1]);
+        }
+      }
+      const fmtpSeen = new Set();
+      inVideo = false;
+      for (const line of lines) {
+        if (line.startsWith('m=')) inVideo = line.startsWith('m=video ');
+        else if (inVideo && line.startsWith('a=fmtp:')) {
+          const m = /^a=fmtp:(\d+)\s/.exec(line);
+          if (m) fmtpSeen.add(m[1]);
+        }
+      }
+      const params = `x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
+      const out = [];
+      inVideo = false;
+      let bAsDone = false;
+      for (const line of lines) {
+        if (line.startsWith('m=')) {
+          inVideo = line.startsWith('m=video ');
+          bAsDone = false;
+          out.push(line);
+          continue;
+        }
+        if (inVideo && line.startsWith('b=AS:')) {
+          if (!bAsDone) {
+            out.push(`b=AS:${maxKbps}`);
+            bAsDone = true;
+          }
+          continue;
+        }
+        if (inVideo && line.startsWith('c=IN ')) {
+          out.push(line);
+          if (!bAsDone) {
+            out.push(`b=AS:${maxKbps}`);
+            bAsDone = true;
+          }
+          continue;
+        }
+        if (inVideo && line.startsWith('a=fmtp:')) {
+          const m = /^a=fmtp:(\d+)\s/.exec(line);
+          if (m && videoPts.has(m[1]) && !line.includes('x-google-min-bitrate')) {
+            out.push(`${line};${params}`);
+            continue;
+          }
+        }
+        out.push(line);
+        if (inVideo && line.startsWith('a=rtpmap:')) {
+          const m = /^a=rtpmap:(\d+)\s/.exec(line);
+          if (m && videoPts.has(m[1]) && !fmtpSeen.has(m[1])) {
+            out.push(`a=fmtp:${m[1]} ${params}`);
+            fmtpSeen.add(m[1]);
+          }
+        }
+      }
+      return out.join('\r\n');
+    } catch (e) {
+      return sdp;
     }
   }
 
@@ -789,8 +886,8 @@
           }
         });
         if (!decodeReported && statsTicks >= 2) {
-          decodeReported = true;
           if (framesDecoded === 0 && bytesRx > 50000) {
+            decodeReported = true;
             reportCamTelemetry('error', 'cam-decode-zero', `codec=${codecName || '?'} dec=${decoderImpl || '?'} bytes=${bytesRx} fallbackVp8=${!forceVp8Fallback} fails=${h264FailCount}`);
             if (!forceVp8Fallback && !/vp8/i.test(codecName || '')) {
               forceVp8Fallback = true;
@@ -798,13 +895,23 @@
               toast('Временный переход на VP8 (автовозврат на H.264)...', 'info');
               requestView(false, true, true);
             }
-          } else if (framesDecoded > 0) {
-            reportCamTelemetry('info', 'cam-video-ok', `codec=${codecName || '?'} ${width}x${height}@${fps}fps ${mbps}Mbps`);
+          } else if (framesDecoded > 0 && (mbps !== null || statsTicks >= 4)) {
+            decodeReported = true;
+            reportCamTelemetry('info', 'cam-video-ok', `codec=${codecName || '?'} ${width}x${height}@${fps}fps ${mbps || '0.0'}Mbps`);
             if (/h264/i.test(codecName || '')) {
               h264FailCount = 0;
               clearH264RetryTimer();
             } else if (forceVp8Fallback) {
               scheduleH264Recovery();
+            }
+          }
+        }
+        if (usbModeSelect && width && height) {
+          const curVal = `${width}x${height}`;
+          for (let i = 0; i < usbModeSelect.options.length; i++) {
+            if (usbModeSelect.options[i].value === curVal && usbModeSelect.value !== curVal) {
+              usbModeSelect.value = curVal;
+              break;
             }
           }
         }
