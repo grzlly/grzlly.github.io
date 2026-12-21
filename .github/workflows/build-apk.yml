@@ -37,6 +37,30 @@ jobs:
       - name: Accept Android SDK Licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
+      - name: Build Patched libUVCCamera (MJPEG 30fps Huffman + Warning-Tolerant)
+        run: |
+          set -e
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -x "$NDK_DIR/ndk-build" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n1 || true)
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -x "$NDK_DIR/ndk-build" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+            NDK_DIR="$ANDROID_HOME/ndk/26.3.11579264"
+          fi
+          echo "Using NDK: $NDK_DIR"
+          rm -rf /tmp/UVCAndroid
+          git clone --depth 1 --branch 1.0.13 https://github.com/shiyinghan/UVCAndroid.git /tmp/UVCAndroid
+          python3 android/scripts/patch_uvc_mjpeg.py /tmp/UVCAndroid
+          "$NDK_DIR/ndk-build" -C /tmp/UVCAndroid/libuvccamera/src/main/jni -j"$(nproc)" \
+            APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-24
+          for abi in arm64-v8a armeabi-v7a; do
+            mkdir -p "android/app/src/main/jniLibs/$abi"
+            cp -f "/tmp/UVCAndroid/libuvccamera/src/main/libs/$abi/libUVCCamera.so" "android/app/src/main/jniLibs/$abi/"
+            cp -f "/tmp/UVCAndroid/libuvccamera/src/main/libs/$abi/libuvc.so" "android/app/src/main/jniLibs/$abi/"
+            ls -lh "android/app/src/main/jniLibs/$abi/"
+          done
+
       - name: Decode Persistent Signing Keystore
         working-directory: android
         run: |
@@ -50,6 +74,13 @@ jobs:
           gradle wrapper --gradle-version 8.14.3
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Verify Patched UVC Native Libs in APK
+        run: |
+          set -e
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libUVCCamera.so | strings | grep -q "MJPEG tjDecompress2 fatal"
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libuvc.so | strings | grep -q "MJPEG libjpeg err"
+          echo "Verified patched libUVCCamera.so & libuvc.so inside APK!"
 
       - name: Prepare Release Assets (APK + version.json)
         run: |
