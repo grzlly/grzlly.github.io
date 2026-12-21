@@ -1314,29 +1314,23 @@ public class WebRtcStreamer {
         });
         Collections.sort(yuyvByFps, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
 
-        String hw = Build.HARDWARE != null ? Build.HARDWARE.toLowerCase(Locale.US) : "";
-        boolean isMediaTek = hw.startsWith("mt") || hw.contains("mediatek");
-
         List<Size> out = new ArrayList<>();
-        if (isMediaTek) {
-            // On MediaTek, UVCAndroid 1.0.13 tjDecompress2 drops camera MJPEG streams -> start directly with max-res YUYV
-            addUniqueSizes(out, yuyvByRes, 4);
-            addUniqueSizes(out, yuyvByFps, 2);
-            if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
-                addUniqueSizes(out, Collections.singletonList(defaultSize), 1);
+        // With patched libUVCCamera (TJERR_WARNING + libjpeg Huffman fallback), try HD 30fps MJPEG first on all devices
+        if (defaultSize != null && defaultSize.width >= 1280 && defaultSize.height >= 720
+                && defaultSize.type == UVCCamera.UVC_VS_FRAME_MJPEG) {
+            out.add(defaultSize);
+        }
+        for (Size s : mjpegList) {
+            if (s.width >= 1280 && s.height >= 720) {
+                addUniqueSizes(out, Collections.singletonList(s), 1);
+                if (out.size() >= 2) break;
             }
-        } else {
-            if (defaultSize != null && defaultSize.width >= 1280 && defaultSize.height >= 720) {
-                out.add(defaultSize);
-            }
-            for (Size s : mjpegList) {
-                if (s.width >= 1280 && s.height >= 720) {
-                    addUniqueSizes(out, Collections.singletonList(s), 1);
-                    if (out.size() >= 2) break;
-                }
-            }
-            addUniqueSizes(out, yuyvByRes, 3);
-            addUniqueSizes(out, yuyvByFps, 2);
+        }
+        // Fallback to guaranteed uncompressed YUYV (highest resolution first, then fastest)
+        addUniqueSizes(out, yuyvByRes, 3);
+        addUniqueSizes(out, yuyvByFps, 2);
+        if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
+            addUniqueSizes(out, Collections.singletonList(defaultSize), 1);
         }
         return out;
     }
