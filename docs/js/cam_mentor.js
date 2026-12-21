@@ -167,7 +167,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261221b',
+        version: '20261221c',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -266,7 +266,10 @@
           toast('Камера не подключена', 'info');
           return;
         }
-        const parts = (usbModeSelect.value || '').split('x');
+        const raw = usbModeSelect.value || '';
+        const isMjpeg = raw.endsWith('M');
+        const clean = raw.replace(/[MY]$/, '');
+        const parts = clean.split('x');
         const w = parseInt(parts[0], 10);
         const h = parseInt(parts[1], 10);
         if (!w || !h) return;
@@ -274,11 +277,11 @@
           type: 'set-usb-mode',
           mentorId: camMentorId,
           proto: 2,
-          data: { w, h, mjpeg: false },
+          data: { w, h, mjpeg: isMjpeg },
           timestamp: firebase.database.ServerValue.TIMESTAMP
         });
         setTimeout(() => { cmdRef.remove().catch(() => {}); }, 20000);
-        toast(`Переключение USB-камеры на ${w}×${h}...`, 'info');
+        toast(`Переключение USB-камеры на ${w}×${h} (${isMjpeg ? 'MJPEG 30fps' : 'YUYV'})...`, 'info');
       });
     }
 
@@ -907,7 +910,8 @@
           }
         }
         if (usbModeSelect && width && height) {
-          const curVal = `${width}x${height}`;
+          const suffix = (width >= 1200 && fps !== null && fps >= 14) ? 'M' : 'Y';
+          const curVal = `${width}x${height}${suffix}`;
           for (let i = 0; i < usbModeSelect.options.length; i++) {
             if (usbModeSelect.options[i].value === curVal && usbModeSelect.value !== curVal) {
               usbModeSelect.value = curVal;
