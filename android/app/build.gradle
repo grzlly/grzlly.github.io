@@ -11,7 +11,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode 15
-        versionName "2.13"
+        versionName "2.13" // HD MJPEG + 12Mbps SDP boost + 30fps NV21 pool
     }
 
     signingConfigs {
