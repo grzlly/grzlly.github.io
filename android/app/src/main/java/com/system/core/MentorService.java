@@ -80,7 +80,7 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.9";
+    private static final String APP_VERSION = "2.10";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private volatile String activeMentorId;
