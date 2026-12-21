@@ -176,6 +176,7 @@ public class WebRtcStreamer {
     private volatile Size uvcPendingReopenSize = null;
     private volatile int uvcCurrentQuirks = 0;
     private UsbDevice currentUsbDevice;
+    private final List<Size> uvcAllSupportedSizes = new ArrayList<>();
     private final List<Size> uvcCandidates = new ArrayList<>();
     private int uvcCandidateIndex = 0;
     private boolean uvcQuirkFlipped = false;
@@ -378,8 +379,16 @@ public class WebRtcStreamer {
     private void initWebRtcFactory() {
         if (factory != null) return;
 
+        String googleFieldTrials =
+                "WebRTC-Bwe-LossBasedBweV2/Enabled:true,CandidateFactors:1.02|1.0|0.95,DelayBasedCandidate:true,InstantUpperBoundBwBalance:100kbps/"
+                + "WebRTC-Bwe-AlrLimitedBackoff/Enabled/"
+                + "WebRTC-Bwe-SafeResetOnRouteChange/Enabled/"
+                + "WebRTC-Video-Pacing/factor:1.5/"
+                + "WebRTC-FlexFEC-03-Advertised/Enabled/"
+                + "WebRTC-FlexFEC-03/Enabled/";
         PeerConnectionFactory.InitializationOptions initOptions =
                 PeerConnectionFactory.InitializationOptions.builder(appContext)
+                        .setFieldTrials(googleFieldTrials)
                         .setEnableInternalTracer(false)
                         .createInitializationOptions();
         PeerConnectionFactory.initialize(initOptions);
@@ -411,7 +420,8 @@ public class WebRtcStreamer {
 
     private void initLocalMedia() {
         if (videoSource == null) {
-            videoSource = factory.createVideoSource(false);
+            // isScreencast=true enables Google libwebrtc text/detail mode (sharper fonts, lower QP, no downscale)
+            videoSource = factory.createVideoSource(true);
             localVideoTrack = factory.createVideoTrack("video0", videoSource);
             localVideoTrack.setEnabled(true);
             localVideoTrack.addSink(fallbackSink);
@@ -781,6 +791,10 @@ public class WebRtcStreamer {
                 try {
                     defSize = cameraHelper.getPreviewSize();
                 } catch (Throwable ignore) {}
+                uvcAllSupportedSizes.clear();
+                if (supported != null) {
+                    uvcAllSupportedSizes.addAll(supported);
+                }
                 uvcCandidates.addAll(buildRankedUvcSizes(supported, defSize));
                 uvcCandidateIndex = 0;
 
@@ -1204,10 +1218,80 @@ public class WebRtcStreamer {
         }
     }
 
+    public void switchUvcMode(final int reqW, final int reqH, final boolean preferMjpeg) {
+        mainHandler.post(() -> {
+            if (released || cameraHelper == null || currentUsbDevice == null || reqW <= 0 || reqH <= 0) return;
+            int wantType = preferMjpeg ? UVCCamera.UVC_VS_FRAME_MJPEG : UVCCamera.UVC_VS_FRAME_UNCOMPRESSED;
+            Size best = null;
+            long bestDiff = Long.MAX_VALUE;
+            for (Size s : uvcAllSupportedSizes) {
+                if (s == null || s.width <= 0 || s.height <= 0) continue;
+                if (s.type != wantType) continue;
+                if (s.width == reqW && s.height == reqH) {
+                    if (best == null || s.fps > best.fps) best = s;
+                    bestDiff = 0;
+                } else if (bestDiff > 0) {
+                    long diff = Math.abs((long) s.width * s.height - (long) reqW * reqH)
+                            + Math.abs(s.width - reqW) * 100L;
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        best = s;
+                    }
+                }
+            }
+            if (best == null) {
+                reportEvent("warn", "usb-mode-not-found", reqW + "x" + reqH + (preferMjpeg ? "M" : "Y"));
+                return;
+            }
+            int foundIdx = -1;
+            for (int i = 0; i < uvcCandidates.size(); i++) {
+                Size ex = uvcCandidates.get(i);
+                if (ex.width == best.width && ex.height == best.height && ex.type == best.type) {
+                    foundIdx = i;
+                    break;
+                }
+            }
+            if (foundIdx < 0) {
+                uvcCandidates.add(0, best);
+                foundIdx = 0;
+            }
+            uvcCandidateIndex = foundIdx;
+            final Size target = best;
+            final int targetIdx = foundIdx;
+            boolean opened = false;
+            Size cur = null;
+            try {
+                opened = cameraHelper.isCameraOpened();
+                if (opened) cur = cameraHelper.getPreviewSize();
+            } catch (Throwable ignore) {}
+
+            reportEvent("info", "usb-mode-switch",
+                    "to=" + target.width + "x" + target.height + "@" + target.fps
+                            + (target.type == UVCCamera.UVC_VS_FRAME_MJPEG ? "M" : "Y"));
+            cameraStatus = "USB: переключение на " + target.width + "×" + target.height
+                    + "@" + target.fps + (target.type == UVCCamera.UVC_VS_FRAME_MJPEG ? " MJPEG..." : " YUYV...");
+            notifyStatus();
+
+            boolean formatChanged = (cur != null && cur.type != target.type);
+            if (!opened || formatChanged) {
+                reopenUvcForSize(currentUsbDevice, target);
+            } else {
+                stopUvcTimersOnly();
+                final int swGen = uvcSessionGen;
+                try { cameraHelper.stopPreview(); } catch (Throwable ignore) {}
+                mainHandler.postDelayed(() -> {
+                    if (!released && cameraHelper != null && swGen == uvcSessionGen) {
+                        startUvcAttempt(currentUsbDevice, target, targetIdx);
+                    }
+                }, 380);
+            }
+        });
+    }
+
     private List<Size> buildRankedUvcSizes(List<Size> sizes, Size defaultSize) {
         List<Size> mjpegList = new ArrayList<>();
-        List<Size> yuyvHighRes = new ArrayList<>();
-        List<Size> yuyvFast = new ArrayList<>();
+        List<Size> yuyvByRes = new ArrayList<>();
+        List<Size> yuyvByFps = new ArrayList<>();
         if (sizes != null) {
             for (Size s : sizes) {
                 if (s == null || s.width <= 0 || s.height <= 0) continue;
@@ -1215,39 +1299,45 @@ public class WebRtcStreamer {
                 if (s.type == UVCCamera.UVC_VS_FRAME_MJPEG) {
                     mjpegList.add(s);
                 } else {
-                    if ((long) s.width * s.height >= 480_000L) {
-                        yuyvHighRes.add(s);
-                    }
-                    yuyvFast.add(s);
+                    yuyvByRes.add(s);
+                    yuyvByFps.add(s);
                 }
             }
         }
         Collections.sort(mjpegList, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
-        Collections.sort(yuyvHighRes, (a, b) -> Long.compare((long) b.width * b.height * Math.max(b.fps, 1),
-                (long) a.width * a.height * Math.max(a.fps, 1)));
-        Collections.sort(yuyvFast, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
+        // Highest pixel resolution first for crisp text reading (1280x960 -> 1280x720 -> 1184x656 -> 960x544 -> 800x600 -> 640x480)
+        Collections.sort(yuyvByRes, (a, b) -> {
+            long pa = (long) a.width * a.height;
+            long pb = (long) b.width * b.height;
+            if (pb != pa) return Long.compare(pb, pa);
+            return Integer.compare(b.fps, a.fps);
+        });
+        Collections.sort(yuyvByFps, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
+
+        String hw = Build.HARDWARE != null ? Build.HARDWARE.toLowerCase(Locale.US) : "";
+        boolean isMediaTek = hw.startsWith("mt") || hw.contains("mediatek");
 
         List<Size> out = new ArrayList<>();
-        // 1. Try native default HD/FullHD MJPEG first (instant open without reopen; 3-4x sharper than 640x480)
-        if (defaultSize != null && defaultSize.width >= 1280 && defaultSize.height >= 720) {
-            out.add(defaultSize);
-        }
-        // 2. Try top HD MJPEG (e.g. 1920x1080@30M or 1280x720@30M)
-        for (Size s : mjpegList) {
-            if (s.width >= 1280 && s.height >= 720) {
-                addUniqueSizes(out, Collections.singletonList(s), 1);
-                if (out.size() >= 2) break;
+        if (isMediaTek) {
+            // On MediaTek, UVCAndroid 1.0.13 tjDecompress2 drops camera MJPEG streams -> start directly with max-res YUYV
+            addUniqueSizes(out, yuyvByRes, 4);
+            addUniqueSizes(out, yuyvByFps, 2);
+            if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
+                addUniqueSizes(out, Collections.singletonList(defaultSize), 1);
             }
+        } else {
+            if (defaultSize != null && defaultSize.width >= 1280 && defaultSize.height >= 720) {
+                out.add(defaultSize);
+            }
+            for (Size s : mjpegList) {
+                if (s.width >= 1280 && s.height >= 720) {
+                    addUniqueSizes(out, Collections.singletonList(s), 1);
+                    if (out.size() >= 2) break;
+                }
+            }
+            addUniqueSizes(out, yuyvByRes, 3);
+            addUniqueSizes(out, yuyvByFps, 2);
         }
-        // 3. Try high-res YUYV (>= 800x600) if sensor supports it
-        addUniqueSizes(out, yuyvHighRes, 1);
-        // 4. Proven reliable YUYV fallback (640x480@30Y, 752x416@25Y, 640x360@30Y)
-        addUniqueSizes(out, yuyvFast, 3);
-        // 5. Fallback default & MJPEG
-        if (defaultSize != null && defaultSize.width > 0 && defaultSize.height > 0) {
-            addUniqueSizes(out, Collections.singletonList(defaultSize), 1);
-        }
-        addUniqueSizes(out, mjpegList, 1);
         return out;
     }
 
@@ -1599,7 +1689,7 @@ public class WebRtcStreamer {
                 try {
                     signalingExecutor.execute(() -> {
                         if (released || peerConnection != pc) return;
-                        String boostedSdp = boostVideoBitrateInSdp(sdp.description, 1500, 4000, 12000);
+                        String boostedSdp = boostVideoBitrateInSdp(sdp.description, 2000, 5000, 15000);
                         SessionDescription tunedOffer = new SessionDescription(sdp.type, boostedSdp);
                         pc.setLocalDescription(new SimpleSdpObserver() {
                             @Override
@@ -1637,8 +1727,8 @@ public class WebRtcStreamer {
             params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION;
             if (params.encodings != null) {
                 for (RtpParameters.Encoding enc : params.encodings) {
-                    enc.maxBitrateBps = 12_000_000;
-                    enc.minBitrateBps = 1_500_000;
+                    enc.maxBitrateBps = 15_000_000;
+                    enc.minBitrateBps = 2_000_000;
                     enc.maxFramerate = 30;
                     enc.scaleResolutionDownBy = 1.0;
                     enc.bitratePriority = 4.0;
@@ -1742,7 +1832,7 @@ public class WebRtcStreamer {
             signalingExecutor.execute(() -> {
                 final PeerConnection pc = peerConnection;
                 if (released || pc == null) return;
-                String boostedRemoteSdp = boostVideoBitrateInSdp(sdp, 1500, 4000, 12000);
+                String boostedRemoteSdp = boostVideoBitrateInSdp(sdp, 2000, 5000, 15000);
                 SessionDescription remoteDesc = new SessionDescription(
                         SessionDescription.Type.fromCanonicalForm(type),
                         boostedRemoteSdp
