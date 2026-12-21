@@ -80,12 +80,13 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.15";
+    private static final String APP_VERSION = "2.16";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private volatile String activeMentorId;
     private volatile String activeOfferId = "";
     private volatile long activeSessionTs = 0L;
+    private volatile boolean activeSessionAutoRecover = false;
     private volatile long sessionStartMs = 0L;
     private final Set<String> processedMsgIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final Set<String> spokenHintIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -223,13 +224,14 @@ public class MentorService extends Service {
         streamer = new WebRtcStreamer(this, new WebRtcStreamer.Listener() {
             @Override
             public void onOfferCreated(String mentorId, String type, String sdp, boolean forceRelay) {
+                final String offerIdSnapshot = activeOfferId;
                 httpPool.execute(() -> {
                     try {
                         JSONObject data = new JSONObject();
                         data.put("type", type);
                         data.put("sdp", sdp);
                         data.put("forceRelay", forceRelay);
-                        data.put("offerId", activeOfferId);
+                        data.put("offerId", offerIdSnapshot);
 
                         JSONObject payload = new JSONObject();
                         payload.put("type", "webrtc-offer");
@@ -247,13 +249,14 @@ public class MentorService extends Service {
 
             @Override
             public void onIceCandidate(String mentorId, String candidate, String sdpMid, int sdpMLineIndex) {
+                final String offerIdSnapshot = activeOfferId;
                 httpPool.execute(() -> {
                     try {
                         JSONObject data = new JSONObject();
                         data.put("candidate", candidate);
                         data.put("sdpMid", sdpMid);
                         data.put("sdpMLineIndex", sdpMLineIndex);
-                        data.put("offerId", activeOfferId);
+                        data.put("offerId", offerIdSnapshot);
 
                         JSONObject payload = new JSONObject();
                         payload.put("type", "webrtc-ice-candidate");
@@ -323,7 +326,8 @@ public class MentorService extends Service {
                 long now = System.currentTimeMillis();
                 activeMentorId = mentorId;
                 activeOfferId = "off_" + now + "_" + (int) (Math.random() * 10000);
-                activeSessionTs = now;
+                // Do NOT refresh activeSessionTs here: a reloaded/new live tab must immediately take over
+                activeSessionAutoRecover = true;
                 reportTelemetry("info", "ice-auto-recover", "mentor=" + mentorId + " relay=" + nextForceRelay);
                 streamer.createOfferForMentor(mentorId, nextForceRelay, true);
             }
@@ -412,7 +416,7 @@ public class MentorService extends Service {
 
             if (!manualReconnect && activeMentorId != null && !activeMentorId.equals(msgMentorId)) {
                 boolean connected = (streamer != null && streamer.isConnected());
-                boolean negotiating = (now - activeSessionTs) < 15_000L;
+                boolean negotiating = !activeSessionAutoRecover && (now - activeSessionTs) < 15_000L;
                 if (connected || negotiating) {
                     Log.i(TAG, "Ignoring request-view from other tab " + msgMentorId + " (active=" + activeMentorId + ")");
                     return;
@@ -422,6 +426,7 @@ public class MentorService extends Service {
                 activeMentorId = msgMentorId;
                 activeOfferId = "off_" + now + "_" + (int) (Math.random() * 10000);
                 activeSessionTs = now;
+                activeSessionAutoRecover = false;
                 reportTelemetry("info", "offer-start", "mentor=" + msgMentorId + " relay=" + forceRelay);
                 streamer.createOfferForMentor(msgMentorId, forceRelay, iceRestart);
             }
@@ -437,6 +442,7 @@ public class MentorService extends Service {
                     return;
                 }
                 activeSessionTs = System.currentTimeMillis();
+                activeSessionAutoRecover = false;
                 streamer.handleRemoteAnswer(data.optString("type", "answer"), data.optString("sdp", ""));
             }
         } else if ("webrtc-ice-candidate".equals(type)) {
@@ -487,6 +493,7 @@ public class MentorService extends Service {
             }
         } else if ("set-usb-mode".equals(type)) {
             if (proto < 2 || streamer == null) return;
+            if (activeMentorId != null && !activeMentorId.equals(msgMentorId)) return;
             JSONObject data = msg.optJSONObject("data");
             if (data != null) {
                 int reqW = data.optInt("w", 0);
