@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """
-Patches shiyinghan/UVCAndroid 1.0.13 native MJPEG pipeline so cameras on MediaTek
-(and cameras omitting DHT Huffman tables or sending non-fatal trailing/truncated JPEG
-packets) decode smoothly at full 30 fps:
+Patches shiyinghan/UVCAndroid 1.0.13 native MJPEG pipeline for razor-sharp 30 fps text:
   1. ConvertHelper.cpp:
      - Scans for SOI (0xFF 0xD8) marker inside buffer
-     - Uses TJFLAG_FASTDCT | TJFLAG_FASTUPSAMPLE
+     - Uses TJFLAG_ACCURATEDCT (accurate IDCT + fancy chroma upsampling for crisp 1-2px text)
+     - Reuses a single mutex-guarded tjhandle across frames (avoids per-frame tjInit/tjDestroy overhead)
      - Accepts TJERR_WARNING (decoded pixels are valid; libjpeg-turbo 2.1.2 returns -1 on warnings!)
      - Logs first 6 fatal errors via LOGW
   2. frame-mjpeg.c:
      - Scans for SOI (0xFF 0xD8)
      - Keeps insert_huff_tables() for cameras without DHT
+     - Uses JDCT_ISLOW + fancy upsampling for sharp text
      - Accepts partial frames (>= 50% scanlines decoded) on premature end
      - Logs first 6 libjpeg fatal errors via LOGW
   3. UVCPreview.cpp:
      - Logs first received frame metadata per preview session
-     - Calls uvc_mjpeg2rgbx_tj() and falls back to uvc_mjpeg2rgbx() (libjpeg + Huffman) on error
+     - Calls uvc_mjpeg2rgbx_tj() with automatic sticky fallback to uvc_mjpeg2rgbx() (libjpeg + Huffman)
+     - Skips redundant 4.92MB RGBX draw_preview_one() memcpy to unused offscreen Surface when
+       mFrameCallbackObj is active, cutting per-frame latency in half so 30fps MJPEG isn't halved to 15fps
 """
 import os
 import sys
@@ -37,6 +39,13 @@ def replace_exact(path, old, new, label):
 
 def patch_convert_helper(root):
     p = os.path.join(root, "libuvccamera/src/main/jni/UVCCamera/ConvertHelper.cpp")
+    old_inc = """#include "ConvertHelper.h"
+"""
+    new_inc = """#include "ConvertHelper.h"
+#include <pthread.h>
+"""
+    replace_exact(p, old_inc, new_inc, "ConvertHelper.include_pthread")
+
     old = """int convert_mjpeg_to_rgbx_tj(void *in, int inSize, void *out, int width, int height) {
     int retval = UVC_SUCCESS;
     int flags = 0;
@@ -88,13 +97,15 @@ def patch_convert_helper(root):
     return retval;
 }"""
 
-    new = """int convert_mjpeg_to_rgbx_tj(void *in, int inSize, void *out, int width, int height) {
+    new = """static pthread_mutex_t s_tj_mutex = PTHREAD_MUTEX_INITIALIZER;
+static tjhandle s_tj_handle = NULL;
+
+int convert_mjpeg_to_rgbx_tj(void *in, int inSize, void *out, int width, int height) {
     static int s_hdr_err_logs = 0;
     static int s_dec_err_logs = 0;
     int retval = UVC_SUCCESS;
-    int flags = TJFLAG_FASTDCT | TJFLAG_FASTUPSAMPLE;
+    int flags = TJFLAG_ACCURATEDCT;
     int pixelFormat = TJPF_RGBX;
-    tjhandle tjInstance = NULL;
     int inSubsamp, inColorspace;
     int _width = 0, _height = 0;
     const unsigned char *jpegBuf = (const unsigned char *) (in);
@@ -115,9 +126,15 @@ def patch_convert_helper(root):
         inSize -= soiOff;
     }
 
-    if ((tjInstance = tjInitDecompress()) == NULL) {
-        THROW_TJ("initializing decompressor");
+    pthread_mutex_lock(&s_tj_mutex);
+    if (s_tj_handle == NULL) {
+        s_tj_handle = tjInitDecompress();
+        if (s_tj_handle == NULL) {
+            pthread_mutex_unlock(&s_tj_mutex);
+            return UVC_ERROR_NO_MEM;
+        }
     }
+    tjhandle tjInstance = s_tj_handle;
 
     if (tjDecompressHeader3(tjInstance, jpegBuf, inSize, &_width, &_height,
                             &inSubsamp, &inColorspace) < 0) {
@@ -128,7 +145,7 @@ def patch_convert_helper(root):
                  tjGetErrorStr2(tjInstance));
         }
         retval = UVC_ERROR_INVALID_PARAM;
-        goto fail;
+        goto done;
     }
 
     if (_width != width || _height != height) {
@@ -137,7 +154,7 @@ def patch_convert_helper(root):
             LOGW("MJPEG size mismatch got=%dx%d exp=%dx%d", _width, _height, width, height);
         }
         retval = UVC_ERROR_INVALID_PARAM;
-        goto fail;
+        goto done;
     }
 
     if (tjDecompress2(tjInstance, jpegBuf, inSize, dstBuf, width, 0,
@@ -152,18 +169,12 @@ def patch_convert_helper(root):
                      inSize, width, height, tjGetErrorStr2(tjInstance));
             }
             retval = UVC_ERROR_INVALID_PARAM;
-            goto fail;
+            goto done;
         }
     }
-    tjDestroy(tjInstance);
-    tjInstance = NULL;
-    return retval;
 
-    fail:
-    if (tjInstance) {
-        tjDestroy(tjInstance);
-        tjInstance = NULL;
-    }
+    done:
+    pthread_mutex_unlock(&s_tj_mutex);
     return retval;
 }"""
     replace_exact(p, old, new, "ConvertHelper.convert_mjpeg_to_rgbx_tj")
@@ -318,8 +329,8 @@ def patch_frame_mjpeg(root):
     else
         goto fail;
 
-    dinfo.dct_method = JDCT_IFAST;
-    dinfo.do_fancy_upsampling = FALSE;
+    dinfo.dct_method = JDCT_ISLOW;
+    dinfo.do_fancy_upsampling = TRUE;
 
     jpeg_start_decompress(&dinfo);
 
@@ -378,17 +389,114 @@ def patch_uvc_preview(root):
         uvc_frame_t *copy = preview->get_frame(frame->data_bytes);"""
     replace_exact(p, old_cb, new_cb, "UVCPreview.uvc_preview_frame_callback")
 
-    old_mjpeg = """                    result = uvc_mjpeg2rgbx_tj(frame_mjpeg, frame);   // MJPEG => yuyv
+    old_mjpeg = """        if (frameFormatType == UVC_VS_FRAME_MJPEG) {
+            // MJPEG mode
+            for (; LIKELY(isRunning());) {
+                frame_mjpeg = waitPreviewFrame();
+                if (LIKELY(frame_mjpeg)) {
+//                    frame = get_frame(frame_mjpeg->width * frame_mjpeg->height * 2);
+                    frame = get_frame(
+                            frame_mjpeg->width * frame_mjpeg->height * PREVIEW_PIXEL_BYTES);
+//                    c_start = clock();
+                    result = uvc_mjpeg2rgbx_tj(frame_mjpeg, frame);   // MJPEG => yuyv
 //                    c_end = clock();
 //                    LOGI("uvc_mjpeg2yuyv time: %f", (double) (c_end - c_start) / CLOCKS_PER_SEC);
-                    if (LIKELY(!result)) {"""
-    new_mjpeg = """                    result = uvc_mjpeg2rgbx_tj(frame_mjpeg, frame);
-                    if (UNLIKELY(result)) {
-                        // Fallback to libjpeg decoder with automatic Huffman table injection
+                    if (LIKELY(!result)) {
+                        draw_preview_one(frame, &mPreviewWindow);
+                        if (!addCaptureFrame(frame)) {
+                            recycle_frame(frame);
+                        }
+                    } else {
+                        recycle_frame(frame);
+                    }
+                    recycle_frame(frame_mjpeg);
+                }
+            }
+        } else {
+            // yuvyv mode
+            for (; LIKELY(isRunning());) {
+                frame_yuv = waitPreviewFrame();
+                if (LIKELY(frame_yuv)) {
+                    frame = get_frame(frame_yuv->width * frame_yuv->height * PREVIEW_PIXEL_BYTES);
+//                    c_start = clock();
+                    result = uvc_yuyv2rgbx(frame_yuv, frame);   // YUYV => RGBX
+//                    c_end = clock();
+//                    LOGI("uvc_yuyv2rgbx time: %f", (double) (c_end - c_start) / CLOCKS_PER_SEC);
+
+                    if (LIKELY(!result)) {
+                        draw_preview_one(frame, &mPreviewWindow);
+                        if (!addCaptureFrame(frame)) {
+                            recycle_frame(frame);
+                        }
+                    } else {
+                        recycle_frame(frame);
+                    }
+                    recycle_frame(frame_yuv);
+                }
+            }
+        }"""
+
+    new_mjpeg = """        if (frameFormatType == UVC_VS_FRAME_MJPEG) {
+            // MJPEG mode (v2.16: sticky libjpeg fallback + skip unused offscreen surface copy)
+            bool prefer_libjpeg = false;
+            int tj_consec_fails = 0;
+            for (; LIKELY(isRunning());) {
+                frame_mjpeg = waitPreviewFrame();
+                if (LIKELY(frame_mjpeg)) {
+                    frame = get_frame(
+                            frame_mjpeg->width * frame_mjpeg->height * PREVIEW_PIXEL_BYTES);
+                    if (!prefer_libjpeg) {
+                        result = uvc_mjpeg2rgbx_tj(frame_mjpeg, frame);
+                        if (UNLIKELY(result)) {
+                            result = uvc_mjpeg2rgbx(frame_mjpeg, frame);
+                            if (LIKELY(!result)) {
+                                tj_consec_fails++;
+                                if (tj_consec_fails >= 3) {
+                                    prefer_libjpeg = true;
+                                    LOGI("MJPEG switched to sticky libjpeg+Huffman decoder");
+                                }
+                            }
+                        } else {
+                            tj_consec_fails = 0;
+                        }
+                    } else {
                         result = uvc_mjpeg2rgbx(frame_mjpeg, frame);
                     }
-                    if (LIKELY(!result)) {"""
-    replace_exact(p, old_mjpeg, new_mjpeg, "UVCPreview.do_preview_mjpeg_fallback")
+                    if (LIKELY(!result)) {
+                        if (!mFrameCallbackObj) {
+                            draw_preview_one(frame, &mPreviewWindow);
+                        }
+                        if (!addCaptureFrame(frame)) {
+                            recycle_frame(frame);
+                        }
+                    } else {
+                        recycle_frame(frame);
+                    }
+                    recycle_frame(frame_mjpeg);
+                }
+            }
+        } else {
+            // YUYV mode (skip unused offscreen surface copy when IFrameCallback is active)
+            for (; LIKELY(isRunning());) {
+                frame_yuv = waitPreviewFrame();
+                if (LIKELY(frame_yuv)) {
+                    frame = get_frame(frame_yuv->width * frame_yuv->height * PREVIEW_PIXEL_BYTES);
+                    result = uvc_yuyv2rgbx(frame_yuv, frame);
+                    if (LIKELY(!result)) {
+                        if (!mFrameCallbackObj) {
+                            draw_preview_one(frame, &mPreviewWindow);
+                        }
+                        if (!addCaptureFrame(frame)) {
+                            recycle_frame(frame);
+                        }
+                    } else {
+                        recycle_frame(frame);
+                    }
+                    recycle_frame(frame_yuv);
+                }
+            }
+        }"""
+    replace_exact(p, old_mjpeg, new_mjpeg, "UVCPreview.do_preview_mjpeg_and_skip_surface")
 
 
 def main():
@@ -399,7 +507,7 @@ def main():
     patch_convert_helper(root)
     patch_frame_mjpeg(root)
     patch_uvc_preview(root)
-    print("[DONE] All UVCAndroid MJPEG patches applied cleanly.")
+    print("[DONE] All UVCAndroid MJPEG v2.16 patches applied cleanly.")
 
 
 if __name__ == "__main__":
