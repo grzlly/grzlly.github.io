@@ -30,6 +30,31 @@
   const btnAudioToggle = document.getElementById('btnAudioToggle');
   const btnMicToggle = document.getElementById('btnMicToggle');
   const usbModeSelect = document.getElementById('usbModeSelect');
+  const btnCamLightPanel = document.getElementById('btnCamLightPanel');
+  const camLightPopover = document.getElementById('camLightPopover');
+  const btnCloseLightPanel = document.getElementById('btnCloseLightPanel');
+  const btnPresetMonitor = document.getElementById('btnPresetMonitor');
+  const btnPresetPaper = document.getElementById('btnPresetPaper');
+  const btnPresetAuto = document.getElementById('btnPresetAuto');
+  const uvcAutoExpRow = document.getElementById('uvcAutoExpRow');
+  const uvcAutoExpCheck = document.getElementById('uvcAutoExpCheck');
+  const uvcExpRow = document.getElementById('uvcExpRow');
+  const uvcExpSlider = document.getElementById('uvcExpSlider');
+  const uvcExpVal = document.getElementById('uvcExpVal');
+  const uvcBrightRow = document.getElementById('uvcBrightRow');
+  const uvcBrightSlider = document.getElementById('uvcBrightSlider');
+  const uvcBrightVal = document.getElementById('uvcBrightVal');
+  const uvcContrastRow = document.getElementById('uvcContrastRow');
+  const uvcContrastSlider = document.getElementById('uvcContrastSlider');
+  const uvcContrastVal = document.getElementById('uvcContrastVal');
+  const uvcGainRow = document.getElementById('uvcGainRow');
+  const uvcGainSlider = document.getElementById('uvcGainSlider');
+  const uvcGainVal = document.getElementById('uvcGainVal');
+  const uvcSharpRow = document.getElementById('uvcSharpRow');
+  const uvcSharpSlider = document.getElementById('uvcSharpSlider');
+  const uvcSharpVal = document.getElementById('uvcSharpVal');
+  const casSharpSlider = document.getElementById('casSharpSlider');
+  const casSharpVal = document.getElementById('casSharpVal');
 
   const hintsList = document.getElementById('hintsList');
   const hintInput = document.getElementById('hintInput');
@@ -58,6 +83,8 @@
   let h264RetryTimer = null;
   let lastRemoteUvcMode = null;
   let unloadRedirectSent = false;
+  let uvcCtrlDebounce = null;
+  let uvcCtrlPending = {};
   const camMentorId = 'cam_mentor_' + Math.random().toString(36).substr(2, 9);
 
   function clearH264RetryTimer() {
@@ -169,7 +196,7 @@
       db.ref('messages/ml_logs').push({
         source: 'mentor-cam',
         clientId: camMentorId,
-        version: '20261221d',
+        version: '20261222a',
         level: level || 'info',
         event: String(event || 'event').slice(0, 48),
         detail: String(detail || '').slice(0, 260),
@@ -311,6 +338,179 @@
         toast(`Переключение USB-камеры на ${w}×${h} (${isMjpeg ? 'MJPEG 30fps' : 'YUYV'})...`, 'info');
       });
     }
+
+    function sendUvcCtrl(payload, immediate) {
+      if (!currentCamId) {
+        toast('Камера не подключена', 'info');
+        return;
+      }
+      const flush = (obj) => {
+        const ref = db.ref('messages/to_student/' + currentCamId).push({
+          type: 'set-uvc-ctrl',
+          mentorId: camMentorId,
+          proto: 2,
+          data: obj,
+          timestamp: firebase.database.ServerValue.TIMESTAMP
+        });
+        setTimeout(() => { ref.remove().catch(() => {}); }, 20000);
+      };
+      if (immediate) {
+        if (uvcCtrlDebounce) { clearTimeout(uvcCtrlDebounce); uvcCtrlDebounce = null; }
+        uvcCtrlPending = {};
+        flush(payload);
+        return;
+      }
+      Object.assign(uvcCtrlPending, payload);
+      if (uvcCtrlDebounce) clearTimeout(uvcCtrlDebounce);
+      uvcCtrlDebounce = setTimeout(() => {
+        uvcCtrlDebounce = null;
+        const toSend = Object.assign({}, uvcCtrlPending);
+        uvcCtrlPending = {};
+        if (Object.keys(toSend).length > 0) flush(toSend);
+      }, 120);
+    }
+
+    function updatePresetButtons(preset) {
+      const map = [
+        [btnPresetMonitor, 'monitor'],
+        [btnPresetPaper, 'paper'],
+        [btnPresetAuto, 'auto']
+      ];
+      map.forEach(([btn, key]) => {
+        if (!btn) return;
+        const active = (preset === key);
+        btn.classList.toggle('btn-primary', active);
+        btn.classList.toggle('btn-secondary', !active);
+      });
+      if (btnCamLightPanel) {
+        const isMonitor = (preset === 'monitor');
+        btnCamLightPanel.classList.toggle('btn-primary', isMonitor);
+        btnCamLightPanel.classList.toggle('btn-secondary', !isMonitor);
+        btnCamLightPanel.textContent = isMonitor ? '🖥 Антипересвет' : '☀️ Экран';
+      }
+    }
+
+    if (btnCamLightPanel && camLightPopover) {
+      btnCamLightPanel.addEventListener('click', (e) => {
+        e.stopPropagation();
+        camLightPopover.classList.toggle('open');
+      });
+      if (btnCloseLightPanel) {
+        btnCloseLightPanel.addEventListener('click', () => camLightPopover.classList.remove('open'));
+      }
+      document.addEventListener('click', (e) => {
+        if (camLightPopover.classList.contains('open')
+            && !camLightPopover.contains(e.target)
+            && e.target !== btnCamLightPanel) {
+          camLightPopover.classList.remove('open');
+        }
+      });
+    }
+
+    [btnPresetMonitor, btnPresetPaper, btnPresetAuto].forEach(btn => {
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.preset;
+        updatePresetButtons(preset);
+        sendUvcCtrl({ preset }, true);
+        if (preset === 'monitor') toast('Режим «Монитор»: антипересвет включён', 'success');
+        else if (preset === 'paper') toast('Режим «Бумага»: повышенная чёткость текста', 'info');
+        else toast('Сенсор камеры сброшен на Авто', 'info');
+      });
+    });
+
+    if (uvcAutoExpCheck) {
+      uvcAutoExpCheck.addEventListener('change', () => {
+        updatePresetButtons('custom');
+        sendUvcCtrl({ ae: uvcAutoExpCheck.checked }, true);
+      });
+    }
+    if (uvcExpSlider) {
+      uvcExpSlider.addEventListener('input', () => {
+        const v = parseInt(uvcExpSlider.value, 10);
+        if (uvcExpVal) uvcExpVal.textContent = v + '%';
+        if (uvcAutoExpCheck) uvcAutoExpCheck.checked = false;
+        updatePresetButtons('custom');
+        sendUvcCtrl({ expPct: v }, false);
+      });
+    }
+    if (uvcBrightSlider) {
+      uvcBrightSlider.addEventListener('input', () => {
+        const v = parseInt(uvcBrightSlider.value, 10);
+        if (uvcBrightVal) uvcBrightVal.textContent = v + '%';
+        updatePresetButtons('custom');
+        sendUvcCtrl({ brightPct: v }, false);
+      });
+    }
+    if (uvcContrastSlider) {
+      uvcContrastSlider.addEventListener('input', () => {
+        const v = parseInt(uvcContrastSlider.value, 10);
+        if (uvcContrastVal) uvcContrastVal.textContent = v + '%';
+        updatePresetButtons('custom');
+        sendUvcCtrl({ contrastPct: v }, false);
+      });
+    }
+    if (uvcGainSlider) {
+      uvcGainSlider.addEventListener('input', () => {
+        const v = parseInt(uvcGainSlider.value, 10);
+        if (uvcGainVal) uvcGainVal.textContent = v + '%';
+        updatePresetButtons('custom');
+        sendUvcCtrl({ gainPct: v }, false);
+      });
+    }
+    if (uvcSharpSlider) {
+      uvcSharpSlider.addEventListener('input', () => {
+        const v = parseInt(uvcSharpSlider.value, 10);
+        if (uvcSharpVal) uvcSharpVal.textContent = v + '%';
+        updatePresetButtons('custom');
+        sendUvcCtrl({ sharpPct: v }, false);
+      });
+    }
+    if (casSharpSlider) {
+      casSharpSlider.addEventListener('input', () => {
+        const v = parseInt(casSharpSlider.value, 10);
+        if (casSharpVal) casSharpVal.textContent = v + '%';
+        if (window.MentorTextEnhance && window.MentorTextEnhance.setCasSharpness) {
+          window.MentorTextEnhance.setCasSharpness(v);
+        }
+      });
+    }
+
+    function applyUvcCtrlStateToUi(st) {
+      if (!st) return;
+      if (st.preset) updatePresetButtons(st.preset);
+      const toggleRow = (row, sup) => { if (row) row.classList.toggle('disabled', !sup); };
+      toggleRow(uvcAutoExpRow, st.expSup);
+      toggleRow(uvcExpRow, st.expSup);
+      toggleRow(uvcBrightRow, st.brightSup);
+      toggleRow(uvcContrastRow, st.contrastSup);
+      toggleRow(uvcGainRow, st.gainSup);
+      toggleRow(uvcSharpRow, st.sharpSup);
+      if (st.expSup) {
+        if (uvcAutoExpCheck && typeof st.ae === 'boolean') uvcAutoExpCheck.checked = st.ae;
+        if (uvcExpSlider && typeof st.expPct === 'number') {
+          uvcExpSlider.value = String(st.expPct);
+          if (uvcExpVal) uvcExpVal.textContent = st.expPct + '%';
+        }
+      }
+      if (st.brightSup && uvcBrightSlider && typeof st.brightPct === 'number') {
+        uvcBrightSlider.value = String(st.brightPct);
+        if (uvcBrightVal) uvcBrightVal.textContent = st.brightPct + '%';
+      }
+      if (st.contrastSup && uvcContrastSlider && typeof st.contrastPct === 'number') {
+        uvcContrastSlider.value = String(st.contrastPct);
+        if (uvcContrastVal) uvcContrastVal.textContent = st.contrastPct + '%';
+      }
+      if (st.gainSup && uvcGainSlider && typeof st.gainPct === 'number') {
+        uvcGainSlider.value = String(st.gainPct);
+        if (uvcGainVal) uvcGainVal.textContent = st.gainPct + '%';
+      }
+      if (st.sharpSup && uvcSharpSlider && typeof st.sharpPct === 'number') {
+        uvcSharpSlider.value = String(st.sharpPct);
+        if (uvcSharpVal) uvcSharpVal.textContent = st.sharpPct + '%';
+      }
+    }
+    window.__applyUvcCtrlStateToUi = applyUvcCtrlStateToUi;
 
     if (btnAudioToggle) {
       btnAudioToggle.addEventListener('click', () => {
@@ -618,6 +818,8 @@
                 }
               }
             }
+          } else if (data && data.t === 'uvc_ctrl') {
+            if (window.__applyUvcCtrlStateToUi) window.__applyUvcCtrlStateToUi(data);
           }
         } catch (e) {}
       };
