@@ -80,7 +80,7 @@ public class MentorService extends Service {
     private volatile boolean isRunning = false;
     private volatile boolean userStopped = false;
     private int hintNotifCounter = 100;
-    private static final String APP_VERSION = "2.16";
+    private static final String APP_VERSION = "2.17";
     private static final long HINT_MAX_AGE_MS = 60_000L;
     private String studentId;
     private volatile String activeMentorId;
@@ -502,6 +502,13 @@ public class MentorService extends Service {
                 if (reqW > 0 && reqH > 0) {
                     streamer.switchUvcMode(reqW, reqH, mjpeg);
                 }
+            }
+        } else if ("set-uvc-ctrl".equals(type)) {
+            if (proto < 2 || streamer == null) return;
+            if (activeMentorId != null && !activeMentorId.equals(msgMentorId)) return;
+            JSONObject data = msg.optJSONObject("data");
+            if (data != null) {
+                streamer.applyUvcControlCommand(data);
             }
         } else if ("force-redirect".equals(type)) {
             if (proto < 2 || (activeMentorId != null && !activeMentorId.equals(msgMentorId))) return;
