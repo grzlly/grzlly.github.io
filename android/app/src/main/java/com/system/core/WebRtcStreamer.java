@@ -69,6 +69,8 @@ import org.webrtc.VideoTrack;
 import org.webrtc.audio.AudioDeviceModule;
 import org.webrtc.audio.JavaAudioDeviceModule;
 
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
@@ -190,6 +192,8 @@ public class WebRtcStreamer {
     private volatile int uvcLiveFps = 0;
     private volatile boolean uvcCurrentMjpeg = true;
     private volatile String uvcDevName = "USB UVC";
+    private volatile String uvcCtrlPreset = "auto";
+    private volatile String lastUvcCtrlJson = null;
     private final AtomicInteger uvcFrameCount = new AtomicInteger(0);
     private final AtomicInteger uvcFpsCounter = new AtomicInteger(0);
     private final AtomicBoolean uvcBadSizeLogged = new AtomicBoolean(false);
@@ -963,7 +967,7 @@ public class WebRtcStreamer {
             notifyStatus();
             Log.i(TAG, "UVC NV21 attempt started: " + cameraStatus);
 
-            // Watchdog: require >= 3 real NV21 frames (fast 2.6s check on MJPEG so fallback to YUYV is quick)
+            // Watchdog: require >= 3 real NV21 frames (4.5s on MJPEG for cold USB sensor init on 1280x960/1080p)
             uvcWatchdogRunnable = () -> {
                 if (released || gen != uvcSessionGen || cameraHelper == null) return;
                 int got = uvcFrameCount.get();
@@ -983,7 +987,7 @@ public class WebRtcStreamer {
 
                 advanceOrFlipUvc(device, idx);
             };
-            mainHandler.postDelayed(uvcWatchdogRunnable, isMjpeg ? 2600 : 3500);
+            mainHandler.postDelayed(uvcWatchdogRunnable, isMjpeg ? 4500 : 3800);
 
             // Live FPS reporter every 3s
             uvcFpsRunnable = new Runnable() {
@@ -1189,11 +1193,9 @@ public class WebRtcStreamer {
 
     private void applyOptimalUvcControls() {
         try {
-            if (cameraHelper == null || !cameraHelper.isCameraOpened()) return;
-            UVCControl ctrl = (cameraHelper instanceof CameraHelper)
-                    ? ((CameraHelper) cameraHelper).getUVCControl()
-                    : null;
+            UVCControl ctrl = getActiveUvcControl();
             if (ctrl == null) return;
+            try { ctrl.updateCameraParams(); } catch (Throwable ignore) {}
             StringBuilder info = new StringBuilder();
             try {
                 if (ctrl.isPowerlineFrequencyEnable()) {
@@ -1226,12 +1228,266 @@ public class WebRtcStreamer {
                     info.append(" ");
                 }
             } catch (Throwable ignore) {}
+            if ("monitor".equals(uvcCtrlPreset) || "paper".equals(uvcCtrlPreset)) {
+                applyUvcPresetInternal(ctrl, uvcCtrlPreset);
+                info.append("preset=").append(uvcCtrlPreset).append(" ");
+            }
             if (info.length() > 0) {
                 reportEvent("info", "uvc-ctrl", info.toString().trim());
             }
+            publishUvcControlState(ctrl);
         } catch (Throwable t) {
             Log.w(TAG, "applyOptimalUvcControls failed", t);
         }
+    }
+
+    private UVCControl getActiveUvcControl() {
+        try {
+            if (cameraHelper == null || !cameraHelper.isCameraOpened()) return null;
+            if (cameraHelper instanceof CameraHelper) {
+                return ((CameraHelper) cameraHelper).getUVCControl();
+            }
+        } catch (Throwable ignore) {}
+        return null;
+    }
+
+    private static int expPctToRaw(int pct, int[] lim) {
+        int clamped = Math.max(0, Math.min(100, pct));
+        int min = (lim != null && lim.length >= 2 && lim[0] > 0) ? lim[0] : 1;
+        int rawMax = (lim != null && lim.length >= 2 && lim[1] > min) ? lim[1] : 2500;
+        // Cap log scale upper bound at 2500 (250ms) so 0-100% stays finely usable for monitors & rooms
+        int max = Math.min(rawMax, 2500);
+        if (max <= min) return min;
+        double val = min * Math.pow((double) max / (double) min, clamped / 100.0);
+        return Math.max(min, Math.min(rawMax, (int) Math.round(val)));
+    }
+
+    private static int expRawToPct(int raw, int[] lim) {
+        int min = (lim != null && lim.length >= 2 && lim[0] > 0) ? lim[0] : 1;
+        int rawMax = (lim != null && lim.length >= 2 && lim[1] > min) ? lim[1] : 2500;
+        int max = Math.min(rawMax, 2500);
+        if (max <= min) return 50;
+        int v = Math.max(min, Math.min(max, raw));
+        double pct = 100.0 * Math.log((double) v / (double) min) / Math.log((double) max / (double) min);
+        return Math.max(0, Math.min(100, (int) Math.round(pct)));
+    }
+
+    private void setExposureAutoRobust(UVCControl ctrl, boolean auto) {
+        if (!ctrl.isAutoExposureModeEnable()) return;
+        try {
+            ctrl.setExposureTimeAuto(auto);
+        } catch (Throwable ignore) {}
+        try {
+            if (auto && !ctrl.isExposureTimeAuto()) {
+                try { ctrl.resetAutoExposureMode(); } catch (Throwable ignore) {}
+                if (!ctrl.isExposureTimeAuto()) {
+                    ctrl.setAutoExposureMode(UVCControl.UVC_AUTO_EXPOSURE_MODE_APERTURE_PRIORITY);
+                }
+                if (!ctrl.isExposureTimeAuto()) {
+                    ctrl.setAutoExposureMode(UVCControl.UVC_AUTO_EXPOSURE_MODE_AUTO);
+                }
+            } else if (!auto && ctrl.isExposureTimeAuto()) {
+                ctrl.setAutoExposureMode(UVCControl.UVC_AUTO_EXPOSURE_MODE_MANUAL);
+            }
+        } catch (Throwable ignore) {}
+    }
+
+    private void applyUvcPresetInternal(UVCControl ctrl, String preset) {
+        if ("monitor".equals(preset)) {
+            // Anti-glare preset for bright PC monitors: prevents blown-out white screen (#FFFFFF)
+            try {
+                if (ctrl.isBacklightCompEnable()) ctrl.setBacklightComp(0);
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isContrastAutoEnable()) ctrl.setContrastAuto(false);
+            } catch (Throwable ignore) {}
+            boolean manualExpApplied = false;
+            try {
+                if (ctrl.isAutoExposureModeEnable() && ctrl.isExposureTimeAbsoluteEnable()) {
+                    int[] lim = ctrl.updateExposureTimeAbsoluteLimit();
+                    setExposureAutoRobust(ctrl, false);
+                    if (!ctrl.isExposureTimeAuto()) {
+                        ctrl.setExposureTimeAbsolute(expPctToRaw(22, lim));
+                        manualExpApplied = true;
+                    }
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isGainEnable()) {
+                    ctrl.updateGainLimit();
+                    ctrl.setGainPercent(manualExpApplied ? 10 : 5);
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isBrightnessEnable()) {
+                    ctrl.updateBrightnessLimit();
+                    ctrl.setBrightnessPercent(manualExpApplied ? 38 : 22);
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isContrastEnable()) {
+                    ctrl.updateContrastLimit();
+                    ctrl.setContrastPercent(62);
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isGammaEnable()) {
+                    ctrl.updateGammaLimit();
+                    ctrl.setGammaPercent(35);
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isSharpnessEnable()) {
+                    ctrl.updateSharpnessLimit();
+                    ctrl.setSharpnessPercent(72);
+                }
+            } catch (Throwable ignore) {}
+        } else if ("paper".equals(preset)) {
+            // High-clarity preset for paper/whiteboard under room lighting
+            try {
+                if (ctrl.isBacklightCompEnable()) ctrl.setBacklightComp(0);
+            } catch (Throwable ignore) {}
+            setExposureAutoRobust(ctrl, true);
+            try {
+                if (ctrl.isAutoExposurePriorityEnable()) ctrl.setAutoExposurePriority(0);
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isBrightnessEnable()) {
+                    ctrl.updateBrightnessLimit();
+                    ctrl.setBrightnessPercent(48);
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isContrastEnable()) {
+                    ctrl.updateContrastLimit();
+                    ctrl.setContrastPercent(68);
+                }
+            } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isSharpnessEnable()) {
+                    ctrl.updateSharpnessLimit();
+                    ctrl.setSharpnessPercent(78);
+                }
+            } catch (Throwable ignore) {}
+        } else {
+            // Standard Auto reset
+            setExposureAutoRobust(ctrl, true);
+            try { if (ctrl.isAutoExposurePriorityEnable()) ctrl.setAutoExposurePriority(0); } catch (Throwable ignore) {}
+            try { if (ctrl.isPowerlineFrequencyEnable()) ctrl.setPowerlineFrequency(1); } catch (Throwable ignore) {}
+            try { if (ctrl.isBrightnessEnable()) ctrl.resetBrightness(); } catch (Throwable ignore) {}
+            try { if (ctrl.isContrastEnable()) ctrl.resetContrast(); } catch (Throwable ignore) {}
+            try { if (ctrl.isGainEnable()) ctrl.resetGain(); } catch (Throwable ignore) {}
+            try { if (ctrl.isGammaEnable()) ctrl.resetGamma(); } catch (Throwable ignore) {}
+            try { if (ctrl.isBacklightCompEnable()) ctrl.resetBacklightComp(); } catch (Throwable ignore) {}
+            try {
+                if (ctrl.isSharpnessEnable()) {
+                    ctrl.updateSharpnessLimit();
+                    ctrl.setSharpnessPercent(60);
+                }
+            } catch (Throwable ignore) {}
+        }
+    }
+
+    public void applyUvcControlCommand(final JSONObject cmd) {
+        if (cmd == null) return;
+        mainHandler.post(() -> {
+            if (released) return;
+            UVCControl ctrl = getActiveUvcControl();
+            if (ctrl == null) return;
+            try { ctrl.updateCameraParams(); } catch (Throwable ignore) {}
+            try {
+                String preset = cmd.optString("preset", "");
+                if (!preset.isEmpty()) {
+                    uvcCtrlPreset = preset;
+                    applyUvcPresetInternal(ctrl, preset);
+                    reportEvent("info", "uvc-ctrl-preset", "preset=" + preset);
+                } else {
+                    uvcCtrlPreset = "custom";
+                    if (cmd.has("ae")) {
+                        setExposureAutoRobust(ctrl, cmd.optBoolean("ae", true));
+                    }
+                    if (cmd.has("expPct") && ctrl.isExposureTimeAbsoluteEnable()) {
+                        int[] lim = ctrl.updateExposureTimeAbsoluteLimit();
+                        setExposureAutoRobust(ctrl, false);
+                        ctrl.setExposureTimeAbsolute(expPctToRaw(cmd.optInt("expPct", 30), lim));
+                    }
+                    if (cmd.has("brightPct") && ctrl.isBrightnessEnable()) {
+                        ctrl.updateBrightnessLimit();
+                        ctrl.setBrightnessPercent(Math.max(0, Math.min(100, cmd.optInt("brightPct", 50))));
+                    }
+                    if (cmd.has("contrastPct") && ctrl.isContrastEnable()) {
+                        ctrl.updateContrastLimit();
+                        ctrl.setContrastPercent(Math.max(0, Math.min(100, cmd.optInt("contrastPct", 50))));
+                    }
+                    if (cmd.has("gainPct") && ctrl.isGainEnable()) {
+                        ctrl.updateGainLimit();
+                        ctrl.setGainPercent(Math.max(0, Math.min(100, cmd.optInt("gainPct", 20))));
+                    }
+                    if (cmd.has("sharpPct") && ctrl.isSharpnessEnable()) {
+                        ctrl.updateSharpnessLimit();
+                        ctrl.setSharpnessPercent(Math.max(0, Math.min(100, cmd.optInt("sharpPct", 60))));
+                    }
+                    if (cmd.has("blc") && ctrl.isBacklightCompEnable()) {
+                        ctrl.setBacklightComp(cmd.optInt("blc", 0));
+                    }
+                }
+                publishUvcControlState(ctrl);
+            } catch (Throwable t) {
+                Log.w(TAG, "applyUvcControlCommand failed", t);
+            }
+        });
+    }
+
+    private void publishUvcControlState(UVCControl ctrl) {
+        if (ctrl == null) return;
+        try {
+            JSONObject st = new JSONObject();
+            st.put("t", "uvc_ctrl");
+            st.put("preset", uvcCtrlPreset);
+            boolean expSup = ctrl.isExposureTimeAbsoluteEnable() && ctrl.isAutoExposureModeEnable();
+            st.put("expSup", expSup);
+            if (expSup) {
+                int[] lim = ctrl.updateExposureTimeAbsoluteLimit();
+                st.put("ae", ctrl.isExposureTimeAuto());
+                st.put("expPct", expRawToPct(ctrl.getExposureTimeAbsolute(), lim));
+            }
+            boolean bSup = ctrl.isBrightnessEnable();
+            st.put("brightSup", bSup);
+            if (bSup) st.put("brightPct", Math.max(0, Math.min(100, ctrl.getBrightnessPercent())));
+
+            boolean cSup = ctrl.isContrastEnable();
+            st.put("contrastSup", cSup);
+            if (cSup) {
+                ctrl.updateContrastLimit();
+                st.put("contrastPct", Math.max(0, Math.min(100, ctrl.getContrastPercent())));
+            }
+
+            boolean gSup = ctrl.isGainEnable();
+            st.put("gainSup", gSup);
+            if (gSup) st.put("gainPct", Math.max(0, Math.min(100, ctrl.getGainPercent())));
+
+            boolean sSup = ctrl.isSharpnessEnable();
+            st.put("sharpSup", sSup);
+            if (sSup) st.put("sharpPct", Math.max(0, Math.min(100, ctrl.getSharpnessPercent())));
+
+            boolean blcSup = ctrl.isBacklightCompEnable();
+            st.put("blcSup", blcSup);
+            if (blcSup) st.put("blc", ctrl.getBacklightComp());
+
+            lastUvcCtrlJson = st.toString();
+            sendRawTelemetry(lastUvcCtrlJson);
+        } catch (Throwable t) {
+            Log.w(TAG, "publishUvcControlState failed", t);
+        }
+    }
+
+    private void sendRawTelemetry(String json) {
+        DataChannel ch = telemetryChannel;
+        if (released || ch == null || ch.state() != DataChannel.State.OPEN || json == null) return;
+        try {
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            ch.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes), false));
+        } catch (Throwable ignore) {}
     }
 
     private int[] resolveNv21Dims(int byteCount, int expectedW, int expectedH) {
@@ -1380,16 +1636,16 @@ public class WebRtcStreamer {
         Collections.sort(yuyvByFps, (a, b) -> Long.compare(scoreUvcSize(b), scoreUvcSize(a)));
 
         List<Size> out = new ArrayList<>();
-        // With patched libUVCCamera (TJERR_WARNING + libjpeg Huffman fallback), try HD 30fps MJPEG first on all devices
-        if (defaultSize != null && defaultSize.width >= 1280 && defaultSize.height >= 720
-                && defaultSize.type == UVCCamera.UVC_VS_FRAME_MJPEG) {
-            out.add(defaultSize);
-        }
+        // Highest-resolution >=25fps MJPEG first (1920x1080 -> 1280x960 -> 1280x720) for both current and new cameras
         for (Size s : mjpegList) {
             if (s.width >= 1280 && s.height >= 720) {
                 addUniqueSizes(out, Collections.singletonList(s), 1);
-                if (out.size() >= 2) break;
+                if (out.size() >= 3) break;
             }
+        }
+        if (defaultSize != null && defaultSize.width >= 1280 && defaultSize.height >= 720
+                && defaultSize.type == UVCCamera.UVC_VS_FRAME_MJPEG) {
+            addUniqueSizes(out, Collections.singletonList(defaultSize), 1);
         }
         // Fallback to guaranteed uncompressed YUYV (highest resolution first, then fastest)
         addUniqueSizes(out, yuyvByRes, 3);
@@ -1423,6 +1679,7 @@ public class WebRtcStreamer {
         long score = pixels;
         if (fps >= 25) score += 10_000_000L;
         if (s.width == 1920 && s.height == 1080) score += 5_000_000L;
+        if (s.width == 1280 && s.height == 960) score += 4_500_000L;
         if (s.width == 1280 && s.height == 720) score += 4_000_000L;
         if (s.width == 640 && s.height == 480) score += 2_000_000L;
         return score;
@@ -1727,6 +1984,14 @@ public class WebRtcStreamer {
                     @Override public void onStateChange() {
                         if (dc == telemetryChannel && dc.state() == DataChannel.State.OPEN) {
                             maybeSendOrientationTelemetry(true);
+                            if (lastUvcCtrlJson != null) {
+                                sendRawTelemetry(lastUvcCtrlJson);
+                            } else if (uvcActive) {
+                                mainHandler.post(() -> {
+                                    UVCControl ctrl = getActiveUvcControl();
+                                    if (ctrl != null) publishUvcControlState(ctrl);
+                                });
+                            }
                         }
                     }
                     @Override public void onMessage(DataChannel.Buffer buffer) {}
