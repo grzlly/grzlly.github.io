@@ -10,8 +10,8 @@ android {
         applicationId "com.system.core"
         minSdk 24
         targetSdk 34
-        versionCode 18
-        versionName "2.16" // AccurateDCT+cached tjhandle+skip Surface copy+UVCControl 50Hz/AE+instant F5 reconnect+safe release
+        versionCode 19
+        versionName "2.17" // Monitor anti-glare UVCControl presets/sliders + CAS slider + 1080p/1280x960 MJPEG cold start fix
     }
 
     signingConfigs {
