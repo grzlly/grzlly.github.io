@@ -1,6 +1,6 @@
 /**
  * MentorLink — Clean GPU Text Clarity Engine (Zero-Artifact WebGL2 60fps + Optional Raw-Input Swin2SR x2)
- * - Default ('webgl'): delicate AMD FidelityFX CAS (0.45) + gentle micro-noise denoise (no trails, no halos, no chroma smear)
+ * - Default ('webgl'): delicate AMD FidelityFX CAS (0.50, adjustable) + gentle micro-noise denoise (no trails, no halos, no chroma smear)
  * - 'off': 100% raw native <video> (for NVIDIA RTX VSR / untouched stream)
  * - 'doc': clean high-contrast document mode for faded text on paper/screens
  * - 'ai': opt-in Swin2SR x2 fed strictly from RAW unsharpened video frames (100% native pixels, swaps only when complete & static)
@@ -89,6 +89,7 @@
   let lastRenderedFallbackSrc = '';
   let lastRenderedMode = '';
   let aiDirty = false;
+  let customCasSharpness = null;
 
   function attachVideoFrameObserver() {
     if (!camRemoteVideo || typeof camRemoteVideo.requestVideoFrameCallback !== 'function') return;
@@ -766,7 +767,8 @@
       gl.uniform2f(gl.getUniformLocation(progCas, 'uTexel'), 1.0 / glWidth, 1.0 / glHeight);
       gl.uniform1f(gl.getUniformLocation(progCas, 'uBlack'), autoBlack);
       gl.uniform1f(gl.getUniformLocation(progCas, 'uWhite'), autoWhite);
-      gl.uniform1f(gl.getUniformLocation(progCas, 'uSharpness'), isDoc ? 0.72 : 0.45);
+      const sharpVal = customCasSharpness !== null ? customCasSharpness : (isDoc ? 0.72 : 0.50);
+      gl.uniform1f(gl.getUniformLocation(progCas, 'uSharpness'), sharpVal);
       gl.uniform1f(gl.getUniformLocation(progCas, 'uDocMode'), isDoc ? 1.0 : 0.0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
@@ -838,6 +840,11 @@
     setMode: (m) => {
       if (enhanceModeSelect) enhanceModeSelect.value = m;
       applyMode(m);
+    },
+    setCasSharpness: (pct) => {
+      const n = Math.max(0, Math.min(100, Number(pct) || 0));
+      customCasSharpness = n / 100;
+      aiDirty = true;
     },
     onCameraStreamStarted: () => {
       attachVideoFrameObserver();
