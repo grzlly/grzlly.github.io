@@ -261,6 +261,86 @@
       gap: 8px;
     }
 
+    .cam-light-popover {
+      position: absolute;
+      bottom: 64px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 35;
+      width: 330px;
+      max-width: calc(100% - 24px);
+      padding: 12px 14px;
+      background: rgba(14, 14, 22, 0.94);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 14px;
+      box-shadow: 0 10px 32px rgba(0, 0, 0, 0.65);
+      display: none;
+      flex-direction: column;
+      gap: 9px;
+      font-size: 0.78rem;
+      color: var(--text-primary);
+    }
+
+    .cam-light-popover.open {
+      display: flex;
+    }
+
+    .cam-light-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 0.82rem;
+    }
+
+    .cam-light-presets {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .cam-light-presets .btn {
+      padding: 5px 6px;
+      font-size: 0.74rem;
+      border-radius: 8px;
+      text-align: center;
+    }
+
+    .cam-light-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .cam-light-row.disabled {
+      opacity: 0.4;
+      pointer-events: none;
+    }
+
+    .cam-light-row-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--text-secondary);
+      font-size: 0.74rem;
+    }
+
+    .cam-light-row input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent-primary);
+      cursor: pointer;
+    }
+
+    .cam-light-check {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.76rem;
+      cursor: pointer;
+      user-select: none;
+    }
+
     @media (max-width: 900px) {
       .mentor-layout {
         grid-template-columns: 1fr;
@@ -370,6 +450,47 @@
         <img id="camFallbackImage" alt="Резервный кадр камеры" />
         <canvas id="camEnhanceCanvas"></canvas>
 
+        <!-- Popover: Anti-glare monitor exposure & UVC sensor controls -->
+        <div class="cam-light-popover" id="camLightPopover">
+          <div class="cam-light-header">
+            <span>☀️ Антипересвет и сенсор камеры</span>
+            <button class="btn btn-secondary" id="btnCloseLightPanel" style="padding:2px 7px;font-size:0.72rem;">✕</button>
+          </div>
+          <div class="cam-light-presets">
+            <button class="btn btn-secondary" id="btnPresetMonitor" data-preset="monitor" title="Убирает белый пересвет ЖК-монитора">🖥 Монитор</button>
+            <button class="btn btn-secondary" id="btnPresetPaper" data-preset="paper" title="Макс. чёткость текста на бумаге">📄 Бумага</button>
+            <button class="btn btn-secondary" id="btnPresetAuto" data-preset="auto" title="Сброс настроек сенсора на Авто">🔄 Авто</button>
+          </div>
+          <label class="cam-light-check" id="uvcAutoExpRow">
+            <input type="checkbox" id="uvcAutoExpCheck" checked>
+            <span>Автоэкспозиция (выкл. для ручной выдержки)</span>
+          </label>
+          <div class="cam-light-row" id="uvcExpRow">
+            <div class="cam-light-row-top"><span>Выдержка (темнее ← монитор → светлее)</span><strong id="uvcExpVal">22%</strong></div>
+            <input type="range" id="uvcExpSlider" min="0" max="100" value="22">
+          </div>
+          <div class="cam-light-row" id="uvcBrightRow">
+            <div class="cam-light-row-top"><span>Яркость сенсора</span><strong id="uvcBrightVal">50%</strong></div>
+            <input type="range" id="uvcBrightSlider" min="0" max="100" value="50">
+          </div>
+          <div class="cam-light-row" id="uvcContrastRow">
+            <div class="cam-light-row-top"><span>Контраст сенсора</span><strong id="uvcContrastVal">50%</strong></div>
+            <input type="range" id="uvcContrastSlider" min="0" max="100" value="50">
+          </div>
+          <div class="cam-light-row" id="uvcGainRow">
+            <div class="cam-light-row-top"><span>Усиление (Gain / шум)</span><strong id="uvcGainVal">20%</strong></div>
+            <input type="range" id="uvcGainSlider" min="0" max="100" value="20">
+          </div>
+          <div class="cam-light-row" id="uvcSharpRow">
+            <div class="cam-light-row-top"><span>Резкость сенсора</span><strong id="uvcSharpVal">60%</strong></div>
+            <input type="range" id="uvcSharpSlider" min="0" max="100" value="60">
+          </div>
+          <div class="cam-light-row" id="casSharpRow">
+            <div class="cam-light-row-top"><span>GPU резкость текста (CAS)</span><strong id="casSharpVal">50%</strong></div>
+            <input type="range" id="casSharpSlider" min="0" max="100" value="50">
+          </div>
+        </div>
+
         <div class="video-controls-bar" id="videoControlsBar">
           <button class="btn btn-secondary" id="btnAudioToggle" title="Включить/выключить звук с телефона">🔇 Звук</button>
           <button class="btn btn-secondary" id="btnMicToggle" title="Говорить в Bluetooth-наушник телефона">🎙️ Микр.</button>
@@ -386,6 +507,7 @@
           <span class="ai-status-mini" id="horizonStatusText"></span>
           <button class="btn btn-secondary" id="btnHorizonLock" title="Зафиксировать текущий угол">🔓 Фикс</button>
           <select id="usbModeSelect" title="Разрешение и FPS USB-камеры">
+            <option value="1920x1080M">⚡ USB: 1920×1080 (30fps MJPEG)</option>
             <option value="1280x960M" selected>⚡ USB: 1280×960 (30fps MJPEG)</option>
             <option value="1280x720M">⚡ USB: 1280×720 (30fps MJPEG)</option>
             <option value="1280x960Y">📷 USB: 1280×960 (7fps YUYV)</option>
@@ -395,6 +517,7 @@
             <option value="800x600Y">📷 USB: 800×600 (20fps YUYV)</option>
             <option value="640x480Y">📷 USB: 640×480 (30fps YUYV)</option>
           </select>
+          <button class="btn btn-secondary" id="btnCamLightPanel" title="Антипересвет монитора, выдержка, яркость, резкость">☀️ Экран</button>
           <select id="enhanceModeSelect" title="Обработка чёткости текста на GPU">
             <option value="webgl" selected>⚡ Чёткий текст (WebGL2 60fps)</option>
             <option value="off">Качество: Оригинал (для VSR)</option>
@@ -440,8 +563,8 @@
   <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-database-compat.js"></script>
   <script src="/js/horizon.js?v=20261221a"></script>
-  <script src="/js/text_enhance.js?v=20261221d"></script>
+  <script src="/js/text_enhance.js?v=20261222a"></script>
   <script src="/js/mentor.js?v=20261221a"></script>
-  <script src="/js/cam_mentor.js?v=20261221d"></script>
+  <script src="/js/cam_mentor.js?v=20261222a"></script>
 </body>
 </html>
