@@ -3,157 +3,194 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Java Репетитор — Подготовка к экзамену</title>
+  <title>Java Репетитор: подготовка к экзамену</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="topbar-inner">
-      <div class="brand" id="brandBtn" role="button" tabindex="0">
-        <span class="brand-icon">JAVA</span>
-        <div>
-          <div class="brand-title">Подготовка к экзамену</div>
-          <div class="brand-sub">ООП и обработка исключений</div>
-        </div>
+      <div class="brand" id="brandBtn" role="button" tabindex="0" aria-label="На главную">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+            <path d="M6.5 4.5L3 10L6.5 15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M13.5 4.5L17 10L13.5 15.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M11.2 4L8.8 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-wordmark">Java Репетитор</span>
       </div>
 
-      <nav class="nav-tabs" aria-label="Разделы">
-        <button class="nav-tab active" data-view="home">Обзор</button>
-        <button class="nav-tab" data-view="quiz" id="navQuizTab" style="display:none;">Тест</button>
-        <button class="nav-tab" data-view="mistakes">
-          Ошибки <span class="badge" id="mistakesBadge">0</span>
+      <nav class="nav-tabs" aria-label="Основные разделы">
+        <button type="button" class="nav-tab active" data-view="home">Обзор</button>
+        <button type="button" class="nav-tab" data-view="quiz" id="navQuizTab" style="display:none;">Тест</button>
+        <button type="button" class="nav-tab" data-view="mistakes">
+          Ошибки <span class="nav-count" id="mistakesBadge">0</span>
         </button>
-        <button class="nav-tab" data-view="topics">Темы и шпаргалка</button>
+        <button type="button" class="nav-tab" data-view="topics">Теория и шпаргалка</button>
       </nav>
 
       <div class="topbar-actions">
-        <button class="icon-btn" id="themeToggle" title="Переключить тему">Тема</button>
-        <button class="icon-btn" id="resetProgressBtn" title="Сбросить прогресс">Сброс</button>
+        <button type="button" class="icon-btn" id="themeToggle" title="Переключить тему оформления" aria-label="Переключить тему оформления">
+          <span class="theme-icon" id="themeToggleIcon" aria-hidden="true"></span>
+          <span id="themeToggleLabel">Светлая</span>
+        </button>
+        <button type="button" class="icon-btn" id="resetProgressBtn" title="Сбросить весь прогресс">Сброс</button>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <!-- VIEW: HOME / DASHBOARD -->
+    <!-- VIEW: HOME / WORKSPACE DASHBOARD -->
     <section id="view-home" class="view active">
-      <div class="hero-card">
-        <div class="hero-text">
+      <header class="workspace-head">
+        <div class="workspace-head-main">
           <h1>Подготовка к экзамену по Java</h1>
-          <p>
-            Тренажёр объединяет <strong>55 заданий из Тестов 1–3 и Moodle</strong>,
-            <strong>66 заданий из методичек PDF (графика, Swing и ООП)</strong> и
-            <strong>38 переведённых заданий C# → Java</strong> (всего 159 вопросов по 11 темам, проверенных компилятором Java).
+          <p class="workspace-subtitle" id="homeSubtitle">
+            Тренажёр по 11 темам курса: 159 вопросов из тестов, методичек по ООП, графике AWT и интерфейсу Swing.
           </p>
-          <div class="hero-actions">
-            <button class="btn btn-primary btn-lg" id="startExamBtn">
+          <div class="workspace-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="startExamBtn">
               Пробный экзамен (30 вопр.)
             </button>
-            <button class="btn btn-secondary btn-lg" id="startAllTrainingBtn">
+            <button type="button" class="btn btn-secondary btn-lg" id="startAllTrainingBtn">
               Все темы (159)
             </button>
-            <button class="btn btn-outline btn-lg" id="startUnlearnedBtn">
+            <button type="button" class="btn btn-outline btn-lg" id="startUnlearnedBtn">
               Добить неизученные (159)
             </button>
           </div>
         </div>
-        <div class="stats-grid">
-          <div class="stat-box">
-            <div class="stat-val" id="statSolved">0 / 159</div>
-            <div class="stat-lbl">Освоено вопросов</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-val" id="statAccuracy">—</div>
-            <div class="stat-lbl">Точность ответов</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-val" id="statMistakes">0</div>
-            <div class="stat-lbl">Требуют повтора</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-val" id="statExams">0</div>
-            <div class="stat-lbl">Сдано экзаменов</div>
-          </div>
-        </div>
-      </div>
 
-      <h2 class="section-title">Быстрые режимы</h2>
-      <div class="modes-grid">
-        <div class="mode-card">
-          <div class="mode-icon">01 / ТЕСТЫ КУРСА</div>
-          <h3>Тест 1, 2, 3 и Moodle</h3>
-          <p>Все вопросы из текущих тестов курса: исключения, классы, статика, наследование, sealed.</p>
-          <button class="btn btn-outline" data-start-source="tests">Начать (55 вопр.)</button>
+        <div class="readiness-panel">
+          <div class="readiness-top">
+            <span class="readiness-label">Общая готовность к экзамену</span>
+            <span class="readiness-pct" id="statReadinessPct">0%</span>
+          </div>
+          <div class="progress-bar-bg progress-bar-lg">
+            <div class="progress-bar-fill" id="statReadinessBar" style="width: 0%"></div>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-val" id="statSolved">0 / 159</div>
+              <div class="stat-lbl">Освоено вопросов</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val" id="statAccuracy">0%</div>
+              <div class="stat-lbl">Точность ответов</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val" id="statMistakes">0</div>
+              <div class="stat-lbl">Требуют повтора</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val" id="statExams">0</div>
+              <div class="stat-lbl">Сдано экзаменов</div>
+            </div>
+          </div>
         </div>
-        <div class="mode-card">
-          <div class="mode-icon">02 / МЕТОДИЧКИ</div>
-          <h3>Графика и методички (PDF)</h3>
-          <p>AWT/Swing графика, многооконные программы, компоненты выбора, совокупности объектов и углубление ООП.</p>
-          <button class="btn btn-outline" data-start-source="manual">Начать (66 вопр.)</button>
-        </div>
-        <div class="mode-card">
-          <div class="mode-icon">03 / АДАПТАЦИЯ</div>
-          <h3>Экзамен C# → Java</h3>
-          <p>Задания из прошлогоднего теста C#, переведённые под Java с учётом отличий языков.</p>
-          <button class="btn btn-outline" data-start-source="cs_adapted">Начать (38 вопр.)</button>
-        </div>
-        <div class="mode-card">
-          <div class="mode-icon">04 / ПОВТОРЕНИЕ</div>
-          <h3>Работа над ошибками</h3>
-          <p>Вопросы, в которых вы ошиблись. Исчезают из списка после правильного ответа.</p>
-          <button class="btn btn-outline" id="startMistakesQuickBtn">Повторить ошибки</button>
-        </div>
-        <div class="mode-card">
-          <div class="mode-icon">05 / СПРАВОЧНИК</div>
-          <h3>Шпаргалка и поиск</h3>
-          <p>Конспект по 11 темам со всеми правилами решения и быстрый поиск по всей базе.</p>
-          <button class="btn btn-outline" id="goTopicsBtn">Открыть темы</button>
-        </div>
-      </div>
+      </header>
 
-      <div class="section-header">
-        <h2 class="section-title">Темы экзамена</h2>
-        <span class="hint-text">Выберите тему для прицельной тренировки</span>
-      </div>
-      <div class="topics-grid" id="homeTopicsGrid"></div>
+      <section class="home-section">
+        <div class="section-header">
+          <h2 class="section-title">Быстрые режимы</h2>
+          <span class="hint-text">Выберите источник заданий или откройте интерактивный справочник</span>
+        </div>
+        <div class="modes-list">
+          <div class="mode-row">
+            <div class="mode-info">
+              <h3>Тесты курса (Тест 1, 2, 3 и Moodle)</h3>
+              <p>Исключения, классы и доступ, статика, наследование, полиморфизм и модификатор sealed.</p>
+            </div>
+            <button type="button" class="btn btn-outline" data-start-source="tests">Начать (55 вопр.)</button>
+          </div>
+          <div class="mode-row">
+            <div class="mode-info">
+              <h3>Графика и методички (PDF)</h3>
+              <p>Графика AWT, многооконные приложения, компоненты выбора Swing, коллекции и коллекции объектов.</p>
+            </div>
+            <button type="button" class="btn btn-outline" data-start-source="manual">Начать (66 вопр.)</button>
+          </div>
+          <div class="mode-row">
+            <div class="mode-info">
+              <h3>Экзаменационный банк задач</h3>
+              <p>Дополнительные задачи с краевыми случаями компилятора, приведением типов и конструкторами Java.</p>
+            </div>
+            <button type="button" class="btn btn-outline" data-start-source="cs_adapted">Начать (38 вопр.)</button>
+          </div>
+          <div class="mode-row">
+            <div class="mode-info">
+              <h3>Работа над ошибками</h3>
+              <p>Вопросы с прошлыми промахами. Вопрос автоматически уходит из списка после верного ответа.</p>
+            </div>
+            <button type="button" class="btn btn-outline" id="startMistakesQuickBtn">Повторить ошибки</button>
+          </div>
+          <div class="mode-row">
+            <div class="mode-info">
+              <h3>Интерактивная теория и шпаргалка</h3>
+              <p>Уроки с визуальными схемами, разбором кода, ловушками экзамена и связанными вопросами по 11 темам.</p>
+            </div>
+            <button type="button" class="btn btn-outline" id="goTopicsBtn">Открыть студию теории</button>
+          </div>
+        </div>
+      </section>
 
-      <div id="examHistorySection" style="display:none;">
-        <h2 class="section-title">История пробных экзаменов</h2>
+      <section class="home-section">
+        <div class="section-header">
+          <h2 class="section-title">Темы экзамена</h2>
+          <span class="hint-text">Изучите теорию по теме или сразу запустите прицельную тренировку</span>
+        </div>
+        <div class="topics-grid" id="homeTopicsGrid"></div>
+      </section>
+
+      <section class="home-section" id="examHistorySection" style="display:none;">
+        <div class="section-header">
+          <h2 class="section-title">История пробных экзаменов</h2>
+          <span class="hint-text">Последние завершённые симуляции по 30 вопросов</span>
+        </div>
         <div class="history-list" id="examHistoryList"></div>
-      </div>
+      </section>
     </section>
 
     <!-- VIEW: QUIZ / EXAM -->
     <section id="view-quiz" class="view">
       <div class="quiz-header">
         <div class="quiz-meta">
-          <span class="pill pill-mode" id="quizModeBadge">Тренировка</span>
+          <span class="quiz-mode-label" id="quizModeBadge">Тренировка</span>
+          <span class="meta-sep" aria-hidden="true">/</span>
           <span class="quiz-title-text" id="quizSubtitle">Все темы</span>
         </div>
         <div class="quiz-controls-top">
           <div class="timer-box" id="timerBox" style="display:none;">
+            <span class="timer-label">Осталось</span>
             <span id="timerText">25:00</span>
           </div>
-          <button class="btn btn-danger-outline btn-sm" id="finishQuizBtn">Завершить</button>
+          <button type="button" class="btn btn-danger-outline btn-sm" id="finishQuizBtn">Завершить</button>
         </div>
       </div>
 
-      <div class="question-nav" id="questionNav"></div>
+      <div class="question-nav" id="questionNav" aria-label="Навигация по вопросам"></div>
 
-      <div class="question-card" id="questionCard">
+      <article class="question-card" id="questionCard">
         <div class="q-top-row">
           <span class="q-number" id="qNumber">Вопрос 1 из 30</span>
-          <div class="q-badges">
-            <span class="pill" id="qTopicBadge">Тема</span>
-            <span class="pill pill-type" id="qTypeBadge">Одиночный выбор</span>
-            <span class="pill pill-source" id="qSourceBadge">Источник</span>
+          <div class="q-meta-line">
+            <span id="qTopicBadge">Тема</span>
+            <span class="meta-dot" aria-hidden="true">·</span>
+            <span id="qTypeBadge">Одиночный выбор</span>
+            <span class="meta-dot" aria-hidden="true">·</span>
+            <span id="qSourceBadge">Источник</span>
           </div>
         </div>
 
         <div class="q-prompt" id="qPrompt"></div>
+
         <div class="code-wrapper" id="qCodeWrapper" style="display:none;">
           <div class="code-header">
-            <span>Java</span>
-            <button class="copy-btn" id="copyCodeBtn" title="Скопировать код">Копировать</button>
+            <span class="code-lang">Java</span>
+            <button type="button" class="copy-btn" id="copyCodeBtn" title="Скопировать код">Копировать</button>
           </div>
           <pre class="code-block"><code id="qCode"></code></pre>
         </div>
@@ -162,79 +199,91 @@
 
         <div class="input-answer-box" id="qInputBox" style="display:none;">
           <input type="text" id="qTextInput" class="text-input" autocomplete="off" spellcheck="false">
-          <div class="input-hint">Нажмите Enter или кнопку ниже для проверки</div>
+          <div class="input-hint">Нажмите Enter или кнопку ниже для проверки ответа</div>
         </div>
 
         <div class="feedback-box" id="qFeedback" style="display:none;"></div>
 
         <div class="q-footer">
-          <button class="btn btn-ghost" id="prevQuestionBtn">← Назад</button>
+          <button type="button" class="btn btn-ghost" id="prevQuestionBtn">← Назад</button>
           <div class="q-footer-right">
-            <button class="btn btn-primary" id="checkOrSaveBtn">Проверить ответ</button>
-            <button class="btn btn-secondary" id="nextQuestionBtn">Далее →</button>
+            <button type="button" class="btn btn-primary" id="checkOrSaveBtn">Проверить ответ</button>
+            <button type="button" class="btn btn-secondary" id="nextQuestionBtn">Далее →</button>
           </div>
         </div>
-        <div class="hotkey-hint">Клавиши: 1–5 — выбор варианта · Enter — проверить / далее · ← / → — навигация</div>
-      </div>
+        <div class="hotkey-hint">Клавиши: 1–9 выбор варианта · Enter проверить или далее · ← / → навигация</div>
+      </article>
     </section>
 
     <!-- VIEW: RESULTS -->
     <section id="view-results" class="view">
       <div class="results-hero" id="resultsHero"></div>
-      <div class="results-breakdown">
-        <h3>Разбор по темам</h3>
+
+      <section class="home-section">
+        <h2 class="section-title">Разбор по темам</h2>
         <div id="resultsTopicBreakdown" class="breakdown-grid"></div>
-      </div>
-      <div class="results-review-header">
-        <h3>Детальный разбор вопросов</h3>
-        <div class="filter-pills">
-          <button class="filter-pill active" data-review-filter="all">Все</button>
-          <button class="filter-pill" data-review-filter="wrong">Только ошибки</button>
+      </section>
+
+      <section class="home-section">
+        <div class="results-review-header">
+          <h2 class="section-title">Детальный разбор вопросов</h2>
+          <div class="segmented-control" role="tablist" aria-label="Фильтр разбора">
+            <button type="button" class="seg-btn active" data-review-filter="all">Все вопросы</button>
+            <button type="button" class="seg-btn" data-review-filter="wrong">Только ошибки</button>
+          </div>
         </div>
-      </div>
-      <div id="resultsReviewList" class="review-list"></div>
+        <div id="resultsReviewList" class="review-list"></div>
+      </section>
     </section>
 
     <!-- VIEW: MISTAKES -->
     <section id="view-mistakes" class="view">
-      <div class="section-header">
+      <div class="section-header mistakes-head">
         <div>
-          <h2 class="section-title">Работа над ошибками</h2>
-          <p class="hint-text">Здесь сохраняются все вопросы, на которые вы ответили неверно.</p>
+          <h1 class="page-h1">Работа над ошибками</h1>
+          <p class="hint-text">Вопросы, в которых были ошибки. Верный ответ на тренировке автоматически очищает запись.</p>
         </div>
-        <button class="btn btn-primary" id="practiceMistakesBtn">Решить все ошибки</button>
+        <button type="button" class="btn btn-primary" id="practiceMistakesBtn">Решить все ошибки</button>
       </div>
       <div id="mistakesList" class="review-list"></div>
     </section>
 
-    <!-- VIEW: TOPICS / CHEATSHEET -->
+    <!-- VIEW: INTERACTIVE THEORY & CHEATSHEET STUDIO -->
     <section id="view-topics" class="view">
-      <div class="section-header">
-        <div>
-          <h2 class="section-title">Темы к экзамену и шпаргалка</h2>
-          <p class="hint-text">Полный разбор правил решения по 11 темам Java и быстрый поиск по 159 вопросам</p>
+      <div class="studio-top">
+        <div class="studio-head-row">
+          <div>
+            <h1 class="page-h1">Теория и шпаргалка</h1>
+            <p class="hint-text" id="topicsSubtitle">Интерактивные уроки со схемами, разбором кода и связанными вопросами по 11 темам Java</p>
+          </div>
+        </div>
+
+        <div class="search-bar-wrap">
+          <div class="search-input-shell">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M11 11L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <input type="search" id="questionSearchInput" class="search-input" placeholder="Поиск по теории и базе вопросов: sealed, super, finally, drawArc, JDialog...">
+            <span class="search-count" id="questionSearchCount"></span>
+            <button type="button" class="search-clear-btn" id="searchClearBtn" style="display:none;" aria-label="Очистить поиск">Очистить</button>
+          </div>
+          <div id="questionSearchResults" class="search-results-panel" style="display:none;"></div>
         </div>
       </div>
 
-      <div class="card-block search-card">
-        <div class="search-row">
-          <input type="search" id="questionSearchInput" class="text-input search-input" placeholder="Поиск по базе вопросов (например: sealed, super, finally, protected, varargs)...">
-          <span class="hint-text" id="questionSearchCount"></span>
-        </div>
-        <div id="questionSearchResults" class="review-list search-results"></div>
-      </div>
+      <div class="study-studio" id="topicsStudyStudio">
+        <aside class="study-sidebar" aria-label="Навигация по темам">
+          <div class="sidebar-list" id="topicsSidebarList"></div>
+        </aside>
 
-      <div id="topicsAccordion" class="topics-study-list"></div>
+        <div class="study-stage" id="topicsAccordion"></div>
+      </div>
     </section>
   </main>
 
-  <script src="data-topics-1.js"></script>
-  <script src="data-topics-2.js"></script>
-  <script src="data-part1.js"></script>
-  <script src="data-part2.js"></script>
-  <script src="data-part3.js"></script>
-  <script src="data-part4.js"></script>
-  <script src="data-part5.js"></script>
+  <script src="data.js"></script>
+  <script src="app-theory.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -7,10 +7,16 @@
   const EXAM_QUESTION_COUNT = 30;
   const EXAM_DURATION_SEC = 25 * 60;
 
+  const QUESTION_BY_ID = new Map(DATA.questions.map((q) => [q.id, q]));
+
   let state = loadState();
   let session = null; // active quiz/exam session
   let timerInterval = null;
   let lastResults = null;
+
+  let copyCodeRegistry = new Map();
+  let copyIdSeq = 0;
+  let theoryStudio = null;
 
   // ---------- STATE & STORAGE ----------
   function defaultState() {
@@ -75,8 +81,7 @@
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (!saved || !Array.isArray(saved.questionIds) || saved.questionIds.length === 0) return;
-      const byId = new Map(DATA.questions.map((q) => [q.id, q]));
-      const questions = saved.questionIds.map((id) => byId.get(id)).filter(Boolean);
+      const questions = saved.questionIds.map((id) => QUESTION_BY_ID.get(id)).filter(Boolean);
       if (questions.length === 0) return;
 
       const optionOrders = {};
@@ -122,16 +127,34 @@
       .replace(/"/g, '&quot;');
   }
 
-  const JAVA_TYPES = 'int|double|boolean|String|Integer|Exception|RuntimeException|ArithmeticException|NumberFormatException|NullPointerException|ClassCastException|ArrayIndexOutOfBoundsException|Object|Graphics|Graphics2D|Color|Canvas|Shape|Rectangle2D|Ellipse2D|Line2D|Arc2D|Path2D|Polygon|Point|Dimension|Rectangle|Timer|TimerTask|JFrame|JDialog|JPanel|JList|JTable|JSpinner|JRadioButton|JCheckBox|JMenuBar|JMenu|JMenuItem|JToolBar|JTextField|JButton|JOptionPane|ButtonGroup|DefaultListModel|DefaultTableModel|SpinnerNumberModel|AbstractAction|ActionEvent|ChangeEvent|ListSelectionEvent|FileDialog|ArrayList|List|WindowAdapter|WindowEvent';
+  const JAVA_TYPES = [
+    'int', 'double', 'boolean', 'char', 'byte', 'short', 'long', 'float', 'var',
+    'String', 'Integer', 'Double', 'Boolean', 'Object', 'System', 'Math', 'Arrays', 'StringBuilder',
+    'Throwable', 'Error', 'Exception', 'RuntimeException', 'IOException', 'ArithmeticException',
+    'NumberFormatException', 'NullPointerException', 'ClassCastException',
+    'ArrayIndexOutOfBoundsException', 'IllegalArgumentException',
+    'Graphics', 'Graphics2D', 'Color', 'Font', 'BasicStroke', 'Canvas', 'BufferedImage',
+    'Shape', 'Rectangle2D', 'Ellipse2D', 'Line2D', 'Arc2D', 'Path2D', 'Polygon', 'Point', 'Dimension', 'Rectangle',
+    'Timer', 'TimerTask', 'Runnable', 'Thread',
+    'JFrame', 'JDialog', 'JPanel', 'JLabel', 'JScrollPane', 'JList', 'JTable', 'JSpinner',
+    'JRadioButton', 'JCheckBox', 'JComboBox', 'JSlider', 'JTextArea', 'JFileChooser',
+    'JMenuBar', 'JMenu', 'JMenuItem', 'JToolBar', 'JTextField', 'JButton', 'JOptionPane',
+    'ButtonGroup', 'DefaultListModel', 'DefaultTableModel', 'SpinnerNumberModel',
+    'AbstractAction', 'ActionEvent', 'ChangeEvent', 'ListSelectionEvent', 'FileDialog',
+    'ActionListener', 'MouseListener', 'KeyListener', 'MouseAdapter', 'KeyAdapter',
+    'WindowListener', 'WindowAdapter', 'WindowEvent', 'MouseEvent', 'KeyEvent',
+    'BorderLayout', 'FlowLayout', 'GridLayout', 'BoxLayout', 'CardLayout',
+    'ArrayList', 'List'
+  ].join('|');
+
   const JAVA_TYPE_EXACT_RE = new RegExp(`^(?:${JAVA_TYPES})$`);
   const JAVA_TOKEN_RE = new RegExp(
-    `(\\/\\/[^\\n]*|&quot;(?:\\\\.|[^&\\n])*?&quot;|@[A-Za-z_]\\w*|non-sealed|\\b(?:public|private|protected|class|interface|extends|implements|abstract|final|static|void|return|new|this|super|try|catch|finally|throw|throws|if|else|for|while|true|false|null|instanceof|sealed|permits)\\b|\\b(?:${JAVA_TYPES})\\b|\\b\\d+(?:\\.\\d+)?\\b)`,
+    `(\\/\\/[^\\n]*|&quot;(?:\\\\.|[^&\\n])*?&quot;|@[A-Za-z_]\\w*|non-sealed|\\b(?:public|private|protected|class|interface|extends|implements|abstract|final|static|void|return|new|this|super|try|catch|finally|throw|throws|if|else|for|while|do|switch|case|default|break|continue|true|false|null|instanceof|sealed|permits|import|package)\\b|\\b(?:${JAVA_TYPES})\\b|\\b\\d+(?:\\.\\d+)?\\b)`,
     'g'
   );
 
   function highlightJava(code) {
     const escaped = escapeHtml(code);
-
     return escaped.replace(JAVA_TOKEN_RE, (match) => {
       if (match.startsWith('//')) return `<span class="tok-com">${match}</span>`;
       if (match.startsWith('&quot;')) return `<span class="tok-str">${match}</span>`;
@@ -174,6 +197,26 @@
     });
   }
 
+  function registerCopyableCode(code) {
+    const id = `code_${++copyIdSeq}`;
+    copyCodeRegistry.set(id, code);
+    return id;
+  }
+
+  function renderCodeBoxHtml(code, titleLabel) {
+    const copyId = registerCopyableCode(code);
+    const label = titleLabel || 'Java';
+    return `
+      <div class="code-wrapper">
+        <div class="code-header">
+          <span class="code-lang">${escapeHtml(label)}</span>
+          <button type="button" class="copy-btn" data-copy-id="${copyId}" title="Скопировать код">Копировать</button>
+        </div>
+        <pre class="code-block"><code>${highlightJava(code)}</code></pre>
+      </div>
+    `;
+  }
+
   function shuffle(arr) {
     const copy = arr.slice();
     for (let i = copy.length - 1; i > 0; i--) {
@@ -184,7 +227,11 @@
   }
 
   function getTopicById(id) {
-    return DATA.topics.find((t) => t.id === id) || { id, title: id, shortTitle: id, icon: '📘' };
+    return DATA.topics.find((t) => t.id === id) || { id, title: id, shortTitle: id };
+  }
+
+  function hasTheorySections(topic) {
+    return Boolean(topic && Array.isArray(topic.theorySections) && topic.theorySections.length > 0);
   }
 
   function normalizeText(val) {
@@ -236,6 +283,25 @@
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
+  function getTopicStats(topicId) {
+    const tQuestions = DATA.questions.filter((q) => q.topic === topicId);
+    const tCorrect = tQuestions.filter((q) => state.solved[q.id] && state.solved[q.id].correct);
+    const pct = tQuestions.length ? Math.round((tCorrect.length / tQuestions.length) * 100) : 0;
+    return {
+      questions: tQuestions,
+      total: tQuestions.length,
+      correct: tCorrect.length,
+      pct
+    };
+  }
+
+  function updateMistakesBadge() {
+    const badge = document.getElementById('mistakesBadge');
+    if (!badge) return;
+    badge.textContent = String(state.mistakes.length);
+    badge.classList.toggle('is-zero', state.mistakes.length === 0);
+  }
+
   // ---------- NAVIGATION ----------
   function showView(viewName) {
     document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
@@ -248,29 +314,58 @@
 
     if (viewName === 'home') renderHome();
     if (viewName === 'mistakes') renderMistakesView();
-    if (viewName === 'topics') renderTopicsStudyView();
+    if (viewName === 'topics' && theoryStudio) theoryStudio.renderTopicsStudyView();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function openTopicInStudio(topicId, targetSectionId) {
+    if (theoryStudio) theoryStudio.openTopicInStudio(topicId, targetSectionId);
   }
 
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', state.theme);
+    const label = document.getElementById('themeToggleLabel');
+    const icon = document.getElementById('themeToggleIcon');
+    if (label) {
+      label.textContent = state.theme === 'dark' ? 'Светлая' : 'Тёмная';
+    }
+    if (icon) {
+      icon.innerHTML = state.theme === 'dark'
+        ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6M12.6 3.4L11.5 4.5M4.5 11.5L3.4 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>'
+        : '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+    }
   }
 
   // ---------- HOME RENDER ----------
   function renderHome() {
     const total = DATA.questions.length;
+    const topicCount = DATA.topics.length;
     const validIds = new Set(DATA.questions.map((q) => q.id));
     const solvedIds = Object.keys(state.solved).filter((id) => validIds.has(id));
     const solvedCount = solvedIds.length;
     const correctCount = solvedIds.filter((id) => state.solved[id].correct).length;
     const unlearnedCount = total - correctCount;
-    const acc = solvedCount > 0 ? Math.round((correctCount / solvedCount) * 100) + '%' : '—';
+    const readinessPct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
+    const acc = solvedCount > 0 ? `${Math.round((correctCount / solvedCount) * 100)}%` : '0%';
+
+    const homeSub = document.getElementById('homeSubtitle');
+    if (homeSub) {
+      homeSub.textContent = `Тренажёр по ${topicCount} темам курса: ${total} вопросов из тестов, методичек по ООП, графике AWT и интерфейсу Swing.`;
+    }
 
     document.getElementById('statSolved').textContent = `${correctCount} / ${total}`;
     document.getElementById('statAccuracy').textContent = acc;
     document.getElementById('statMistakes').textContent = String(state.mistakes.length);
     document.getElementById('statExams').textContent = String(state.examHistory.length);
-    document.getElementById('mistakesBadge').textContent = String(state.mistakes.length);
+    updateMistakesBadge();
+
+    const readinessPctEl = document.getElementById('statReadinessPct');
+    const readinessBarEl = document.getElementById('statReadinessBar');
+    if (readinessPctEl) readinessPctEl.textContent = `${readinessPct}%`;
+    if (readinessBarEl) {
+      readinessBarEl.style.width = `${readinessPct}%`;
+      readinessBarEl.classList.toggle('is-done', readinessPct === 100);
+    }
 
     const unlearnedBtn = document.getElementById('startUnlearnedBtn');
     if (unlearnedBtn) {
@@ -280,7 +375,6 @@
       unlearnedBtn.disabled = unlearnedCount === 0;
     }
 
-    // Update dynamic source counts on quick mode buttons and hero button
     const allBtn = document.getElementById('startAllTrainingBtn');
     if (allBtn) allBtn.textContent = `Все темы (${total})`;
 
@@ -288,49 +382,52 @@
       q.source === 'test1' || q.source === 'test2' || q.source === 'test3' || q.source === 'moodle'
     ).length;
     const manualCount = DATA.questions.filter((q) => q.source === 'manual').length;
-    const csCount = DATA.questions.filter((q) => q.source === 'cs_adapted').length;
+    const examBankCount = DATA.questions.filter((q) => q.source === 'cs_adapted').length;
+
     const testsBtn = document.querySelector('[data-start-source="tests"]');
     const manualBtn = document.querySelector('[data-start-source="manual"]');
-    const csBtn = document.querySelector('[data-start-source="cs_adapted"]');
+    const examBankBtn = document.querySelector('[data-start-source="cs_adapted"]');
     if (testsBtn) testsBtn.textContent = `Начать (${testsCount} вопр.)`;
     if (manualBtn) manualBtn.textContent = `Начать (${manualCount} вопр.)`;
-    if (csBtn) csBtn.textContent = `Начать (${csCount} вопр.)`;
+    if (examBankBtn) examBankBtn.textContent = `Начать (${examBankCount} вопр.)`;
 
     const grid = document.getElementById('homeTopicsGrid');
     grid.innerHTML = '';
 
-    DATA.topics.forEach((topic, idx) => {
-      const tQuestions = DATA.questions.filter((q) => q.topic === topic.id);
-      const tSolved = tQuestions.filter((q) => state.solved[q.id]);
-      const tCorrect = tSolved.filter((q) => state.solved[q.id].correct);
-      const pct = tQuestions.length ? Math.round((tCorrect.length / tQuestions.length) * 100) : 0;
+    DATA.topics.forEach((topic) => {
+      const stats = getTopicStats(topic.id);
 
-      const card = document.createElement('div');
+      const card = document.createElement('article');
       card.className = 'topic-card';
       card.innerHTML = `
         <div class="topic-top">
-          <div class="topic-title-wrap">
-            <span class="topic-icon">${String(idx + 1).padStart(2, '0')}</span>
-            <h3>${escapeHtml(topic.title)}</h3>
-          </div>
-          <span class="topic-count">${tQuestions.length} вопр.</span>
+          <h3>${escapeHtml(topic.title)}</h3>
+          <span class="topic-count">${stats.total} вопр.</span>
         </div>
         <p class="topic-desc">${escapeHtml(topic.description)}</p>
         <div class="progress-bar-bg">
-          <div class="progress-bar-fill" style="width: ${pct}%"></div>
+          <div class="progress-bar-fill ${stats.pct === 100 ? 'is-done' : ''}" style="width: ${stats.pct}%"></div>
         </div>
         <div class="topic-footer">
-          <span class="topic-acc">Освоено: ${tCorrect.length} / ${tQuestions.length} (${pct}%)</span>
-          <button class="btn btn-outline btn-sm">Тренировать</button>
+          <span class="topic-acc">Освоено ${stats.correct} из ${stats.total} (${stats.pct}%)</span>
+          <div class="topic-card-actions">
+            <button type="button" class="btn btn-ghost btn-sm topic-study-jump">Теория</button>
+            <button type="button" class="btn btn-outline btn-sm topic-train-jump">Тренировать</button>
+          </div>
         </div>
       `;
-      card.querySelector('button').addEventListener('click', () => {
+
+      card.querySelector('.topic-study-jump').addEventListener('click', () => {
+        openTopicInStudio(topic.id);
+      });
+      card.querySelector('.topic-train-jump').addEventListener('click', () => {
         startSession({
           mode: 'training',
           title: topic.shortTitle,
-          questions: shuffle(tQuestions)
+          questions: shuffle(stats.questions)
         });
       });
+
       grid.appendChild(card);
     });
 
@@ -342,12 +439,13 @@
       state.examHistory.slice(-6).reverse().forEach((item) => {
         const div = document.createElement('div');
         div.className = 'history-item';
+        const passed = item.pct >= 60;
         div.innerHTML = `
           <div>
             <strong>${item.score} / ${item.total}</strong> (${item.pct}%)
             <div class="hint-text">${escapeHtml(item.date)}</div>
           </div>
-          <span class="pill ${item.pct >= 60 ? 'pill-mode' : 'pill-type'}">${item.pct >= 60 ? 'Сдано' : 'Нужно повторить'}</span>
+          <span class="history-status ${passed ? 'passed' : 'retry'}">${passed ? 'Сдано' : 'Повторить'}</span>
         `;
         histList.appendChild(div);
       });
@@ -358,14 +456,12 @@
 
   // ---------- SESSION ENGINE ----------
   function buildExamQuestions() {
-    // Ensure all 11 topics are represented proportionally in the 30-question exam
     const selected = [];
     const byTopic = {};
     DATA.topics.forEach((t) => {
       byTopic[t.id] = shuffle(DATA.questions.filter((q) => q.topic === t.id));
     });
 
-    // Take at least 2 from each topic (22 questions)
     DATA.topics.forEach((t) => {
       const pool = byTopic[t.id];
       const take = Math.min(2, pool.length);
@@ -374,7 +470,6 @@
       }
     });
 
-    // Fill remaining up to EXAM_QUESTION_COUNT randomly from leftovers
     const remaining = shuffle(Object.values(byTopic).flat());
     while (selected.length < EXAM_QUESTION_COUNT && remaining.length > 0) {
       selected.push(remaining.shift());
@@ -397,7 +492,7 @@
 
     const timerBox = document.getElementById('timerBox');
     if (session.mode === 'exam') {
-      timerBox.style.display = 'block';
+      timerBox.style.display = 'inline-flex';
       const updateTimer = () => {
         if (!session) return;
         const rem = getRemainingSec();
@@ -430,13 +525,13 @@
     });
 
     session = {
-      mode, // 'training' | 'exam' | 'mistakes'
+      mode,
       title,
       questions,
       optionOrders,
       index: 0,
-      answers: {}, // qId -> answer (original option indices)
-      checked: {}, // qId -> boolean (training/mistakes instant check)
+      answers: {},
+      checked: {},
       endsAt: mode === 'exam' ? Date.now() + EXAM_DURATION_SEC * 1000 : 0,
       startedAt: Date.now()
     };
@@ -459,6 +554,7 @@
     nav.innerHTML = '';
     session.questions.forEach((q, idx) => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'q-nav-pill';
       btn.textContent = String(idx + 1);
 
@@ -496,7 +592,6 @@
     document.getElementById('qSourceBadge').textContent = q.sourceLabel;
     document.getElementById('qPrompt').textContent = q.prompt;
 
-    // Code block
     const codeWrap = document.getElementById('qCodeWrapper');
     if (q.code && q.code.trim()) {
       codeWrap.style.display = 'block';
@@ -505,7 +600,6 @@
       codeWrap.style.display = 'none';
     }
 
-    // Options or input
     const optList = document.getElementById('qOptions');
     const inputBox = document.getElementById('qInputBox');
     const textInput = document.getElementById('qTextInput');
@@ -569,7 +663,6 @@
       });
     }
 
-    // Feedback box
     const fb = document.getElementById('qFeedback');
     if (isChecked) {
       const ok = isAnswerCorrect(q, userAns);
@@ -577,18 +670,16 @@
       fb.className = `feedback-box ${ok ? 'ok' : 'bad'}`;
       fb.innerHTML = `
         <div class="feedback-title">${ok ? 'Верно' : 'Неверно'}</div>
-        ${!ok ? `<div style="margin-bottom:6px;"><strong>Правильный ответ:</strong> <code>${escapeHtml(formatCorrectText(q))}</code></div>` : ''}
+        ${!ok ? `<div class="feedback-correct-line"><strong>Правильный ответ:</strong> <code>${escapeHtml(formatCorrectText(q))}</code></div>` : ''}
         <div class="feedback-exp">${escapeHtml(q.explanation)}</div>
       `;
     } else {
       fb.style.display = 'none';
     }
 
-    // Footer buttons
     document.getElementById('prevQuestionBtn').disabled = session.index === 0;
     const isLast = session.index === session.questions.length - 1;
-    const nextBtn = document.getElementById('nextQuestionBtn');
-    nextBtn.textContent = isLast ? 'К итогам →' : 'Далее →';
+    document.getElementById('nextQuestionBtn').textContent = isLast ? 'К итогам →' : 'Далее →';
 
     const checkBtn = document.getElementById('checkOrSaveBtn');
     if (session.mode === 'exam') {
@@ -644,7 +735,7 @@
       state.mistakes.push(qId);
     }
     saveState();
-    document.getElementById('mistakesBadge').textContent = String(state.mistakes.length);
+    updateMistakesBadge();
   }
 
   function finalizeSession(autoTimedOut = false) {
@@ -653,7 +744,7 @@
     if (session.mode === 'exam' && !autoTimedOut) {
       const unanswered = session.questions.filter((q) => !hasUserAnswered(q, session.answers[q.id])).length;
       if (unanswered > 0) {
-        const proceed = confirm(`Осталось вопросов без ответа: ${unanswered}. Вы уверены, что хотите сдать экзамен?`);
+        const proceed = confirm(`Осталось вопросов без ответа: ${unanswered}. Завершить экзамен сейчас?`);
         if (!proceed) return;
       }
     }
@@ -670,7 +761,6 @@
       const answered = hasUserAnswered(q, userAns);
       const ok = isAnswerCorrect(q, userAns);
 
-      // In exam mode record all; in training record answered ones
       if (finishedSession.mode === 'exam' || (answered && !finishedSession.checked[q.id])) {
         recordQuestionResult(q.id, ok);
       }
@@ -711,27 +801,38 @@
     const { mode, title, score, total, pct, items } = lastResults;
     const circleCls = pct >= 80 ? 'good' : pct >= 55 ? 'mid' : 'low';
     const verdict =
-      pct >= 85 ? 'Отличная готовность к экзамену!' :
-      pct >= 60 ? 'Хороший результат, стоит подтянуть слабые темы.' :
-      'Рекомендуется повторить шпаргалку и прорешать ошибки.';
+      pct >= 85 ? 'Отличная готовность к экзамену.' :
+      pct >= 60 ? 'Хороший результат, стоит повторить слабые темы.' :
+      'Рекомендуется изучить уроки по слабым темам и прорешать ошибки.';
+
+    const circumference = 2 * Math.PI * 40;
+    const dashOffset = circumference * (1 - pct / 100);
 
     const hero = document.getElementById('resultsHero');
     hero.innerHTML = `
-      <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap;">
-        <div class="score-circle ${circleCls}">
-          <span class="score-pct">${pct}%</span>
-          <span class="score-raw">${score} из ${total}</span>
+      <div class="results-score-wrap">
+        <div class="score-ring ${circleCls}">
+          <svg viewBox="0 0 96 96" aria-hidden="true">
+            <circle class="score-ring-track" cx="48" cy="48" r="40"></circle>
+            <circle class="score-ring-fill" cx="48" cy="48" r="40"
+              stroke-dasharray="${circumference.toFixed(1)}"
+              stroke-dashoffset="${dashOffset.toFixed(1)}"></circle>
+          </svg>
+          <div class="score-ring-text">
+            <span class="score-pct">${pct}%</span>
+            <span class="score-raw">${score} из ${total}</span>
+          </div>
         </div>
-        <div>
-          <h2 style="margin:0 0 6px;">${mode === 'exam' ? 'Итоги пробного экзамена' : 'Итоги тренировки'}: ${escapeHtml(title)}</h2>
-          <p class="hint-text" style="font-size:15px;">${verdict}</p>
+        <div class="results-summary">
+          <h2>${mode === 'exam' ? 'Итоги пробного экзамена' : 'Итоги тренировки'}: ${escapeHtml(title)}</h2>
+          <p>${verdict}</p>
         </div>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="btn btn-primary" id="resRepeatWrongBtn" ${score === total ? 'disabled' : ''}>
+      <div class="results-actions">
+        <button type="button" class="btn btn-primary" id="resRepeatWrongBtn" ${score === total ? 'disabled' : ''}>
           Повторить ошибки (${total - score})
         </button>
-        <button class="btn btn-outline" id="resBackHomeBtn">На главную</button>
+        <button type="button" class="btn btn-outline" id="resBackHomeBtn">На главную</button>
       </div>
     `;
 
@@ -745,7 +846,6 @@
       });
     });
 
-    // Breakdown by topic
     const bGrid = document.getElementById('resultsTopicBreakdown');
     bGrid.innerHTML = '';
     DATA.topics.forEach((topic) => {
@@ -753,21 +853,22 @@
       if (tItems.length === 0) return;
       const tOk = tItems.filter((it) => it.ok).length;
       const tPct = Math.round((tOk / tItems.length) * 100);
+      const barColor = tPct >= 70 ? 'var(--success)' : tPct >= 40 ? 'var(--warn)' : 'var(--danger)';
+
       const card = document.createElement('div');
       card.className = 'breakdown-card';
       card.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <div class="breakdown-top">
           <strong>${escapeHtml(topic.shortTitle)}</strong>
           <span>${tOk}/${tItems.length} (${tPct}%)</span>
         </div>
         <div class="progress-bar-bg">
-          <div class="progress-bar-fill" style="width:${tPct}%;background:${tPct >= 70 ? 'var(--success)' : tPct >= 40 ? 'var(--accent)' : 'var(--danger)'}"></div>
+          <div class="progress-bar-fill" style="width:${tPct}%;background:${barColor}"></div>
         </div>
       `;
       bGrid.appendChild(card);
     });
 
-    // Review list
     document.querySelectorAll('[data-review-filter]').forEach((b) => {
       b.classList.toggle('active', b.dataset.reviewFilter === filterMode);
     });
@@ -777,28 +878,28 @@
     const filtered = filterMode === 'wrong' ? items.filter((it) => !it.ok) : items;
 
     if (filtered.length === 0) {
-      list.innerHTML = '<div class="empty-state">Ошибок нет — отличная работа!</div>';
+      list.innerHTML = '<div class="empty-state">Ошибок нет, отличная работа.</div>';
       return;
     }
 
     filtered.forEach((it, i) => {
       const q = it.question;
-      const card = document.createElement('div');
+      const card = document.createElement('article');
       card.className = `review-card ${it.ok ? 'is-correct' : 'is-wrong'}`;
       card.innerHTML = `
         <div class="q-top-row">
           <span class="q-number">${it.ok ? 'Верно' : 'Ошибка'} · #${i + 1}</span>
-          <span class="pill">${escapeHtml(q.sourceLabel)}</span>
+          <span class="q-meta-line">${escapeHtml(q.sourceLabel)}</span>
         </div>
-        <div style="font-weight:600;margin-bottom:10px;">${escapeHtml(q.prompt)}</div>
-        ${q.code ? `<pre class="code-block" style="border-radius:8px;margin-bottom:10px;"><code>${highlightJava(q.code)}</code></pre>` : ''}
-        <div style="font-size:13.5px;margin-bottom:4px;">
+        <div class="review-prompt">${escapeHtml(q.prompt)}</div>
+        ${q.code ? renderCodeBoxHtml(q.code, 'Java') : ''}
+        <div class="review-answer-row">
           <strong>Ваш ответ:</strong> <code>${escapeHtml(formatAnswerText(q, it.userAns))}</code>
         </div>
-        ${!it.ok ? `<div style="font-size:13.5px;margin-bottom:8px;color:var(--success);">
+        ${!it.ok ? `<div class="review-answer-row is-good">
           <strong>Правильный ответ:</strong> <code>${escapeHtml(formatCorrectText(q))}</code>
         </div>` : ''}
-        <div class="hint-text" style="font-size:13.5px;color:var(--text);">${escapeHtml(q.explanation)}</div>
+        <div class="review-exp">${escapeHtml(q.explanation)}</div>
       `;
       list.appendChild(card);
     });
@@ -809,7 +910,7 @@
     const list = document.getElementById('mistakesList');
     const btn = document.getElementById('practiceMistakesBtn');
     const mistakeQs = state.mistakes
-      .map((id) => DATA.questions.find((q) => q.id === id))
+      .map((id) => QUESTION_BY_ID.get(id))
       .filter(Boolean);
 
     btn.disabled = mistakeQs.length === 0;
@@ -818,7 +919,7 @@
     if (mistakeQs.length === 0) {
       list.innerHTML = `
         <div class="empty-state">
-          Пока нет сохранённых ошибок! Пройдите тренировку или пробный экзамен.
+          Сохранённых ошибок пока нет. Пройдите тренировку или пробный экзамен.
         </div>
       `;
       return;
@@ -826,187 +927,36 @@
 
     mistakeQs.forEach((q) => {
       const topic = getTopicById(q.topic);
-      const card = document.createElement('div');
+      const card = document.createElement('article');
       card.className = 'review-card is-wrong';
       card.innerHTML = `
         <div class="q-top-row">
-          <span class="pill">${escapeHtml(topic.shortTitle)}</span>
-          <span class="pill">${escapeHtml(q.sourceLabel)}</span>
+          <span class="q-number">${escapeHtml(topic.shortTitle)}</span>
+          <span class="q-meta-line">${escapeHtml(q.sourceLabel)}</span>
         </div>
-        <div style="font-weight:600;margin-bottom:8px;">${escapeHtml(q.prompt)}</div>
-        ${q.code ? `<pre class="code-block" style="border-radius:8px;margin-bottom:10px;"><code>${highlightJava(q.code)}</code></pre>` : ''}
-        <button type="button" class="btn btn-outline btn-sm spoiler-toggle-btn">Показать ответ и объяснение</button>
+        <div class="review-prompt">${escapeHtml(q.prompt)}</div>
+        ${q.code ? renderCodeBoxHtml(q.code, 'Java') : ''}
+        <button type="button" class="btn btn-outline btn-sm spoiler-toggle-btn">Показать верный ответ и разбор</button>
         <div class="spoiler-body" style="display:none;">
-          <div style="font-size:13.5px;margin-bottom:6px;color:var(--success);">
+          <div class="review-answer-row is-good">
             <strong>Правильный ответ:</strong> <code>${escapeHtml(formatCorrectText(q))}</code>
           </div>
-          <div class="hint-text" style="color:var(--text);font-size:13.5px;">${escapeHtml(q.explanation)}</div>
+          <div class="review-exp">${escapeHtml(q.explanation)}</div>
         </div>
       `;
-      const toggleBtn = card.querySelector('.spoiler-toggle-btn');
-      const spoilerBody = card.querySelector('.spoiler-body');
-      toggleBtn.addEventListener('click', () => {
-        const hidden = spoilerBody.style.display === 'none';
-        spoilerBody.style.display = hidden ? 'block' : 'none';
-        toggleBtn.textContent = hidden ? 'Скрыть ответ' : 'Показать ответ и объяснение';
-      });
+      bindSpoilerToggle(card, 'Показать верный ответ и разбор', 'Скрыть ответ');
       list.appendChild(card);
     });
   }
 
-  // ---------- TOPICS CHEATSHEET VIEW ----------
-  function renderTopicsStudyView() {
-    const container = document.getElementById('topicsAccordion');
-    container.innerHTML = '';
-
-    DATA.topics.forEach((topic, idx) => {
-      const card = document.createElement('div');
-      card.className = 'study-card';
-      const algoHtml = Array.isArray(topic.quickAlgo) && topic.quickAlgo.length
-        ? `<div class="algo-box">
-            <div class="study-subhead">Универсальный алгоритм: как решать любую задачу по теме</div>
-            <ol class="algo-list">${topic.quickAlgo.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
-          </div>`
-        : '';
-      const tableHtml = topic.cheatTable && Array.isArray(topic.cheatTable.rows)
-        ? `<div class="cheat-table-box">
-            <div class="study-subhead">${escapeHtml(topic.cheatTable.title)}</div>
-            <div class="table-scroll">
-              <table class="diff-table cheat-table">
-                <thead>
-                  <tr>${topic.cheatTable.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr>
-                </thead>
-                <tbody>
-                  ${topic.cheatTable.rows.map((r) => `
-                    <tr>${r.map((cell, ci) => ci === 0 ? `<td><code>${escapeHtml(cell)}</code></td>` : `<td>${escapeHtml(cell)}</td>`).join('')}</tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>`
-        : '';
-      const pointsHtml = topic.keyPoints.map((p) => `<li>${escapeHtml(p)}</li>`).join('');
-      const guides = Array.isArray(topic.taskGuides) ? topic.taskGuides : [];
-      const guidesHtml = guides.length
-        ? `<details class="guides-details">
-            <summary class="guides-summary">Типовые приёмы решения для новых задач (${guides.length})</summary>
-            <div class="table-scroll">
-              <table class="diff-table guides-table">
-                <thead>
-                  <tr>
-                    <th>Тип задачи</th>
-                    <th>Как решить любой вариант</th>
-                    <th>Правило / итог</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${guides.map((g) => `
-                    <tr>
-                      <td><strong>${escapeHtml(g.pattern)}</strong></td>
-                      <td>${escapeHtml(g.howTo)}</td>
-                      <td><code>${escapeHtml(g.answer)}</code></td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          </details>`
-        : '';
-      const qCount = DATA.questions.filter((q) => q.topic === topic.id).length;
-
-      card.innerHTML = `
-        <div class="study-card-header">
-          <div style="display:flex;align-items:baseline;gap:10px;">
-            <span class="topic-icon">${String(idx + 1).padStart(2, '0')}</span>
-            <div>
-              <div style="font-weight:600;font-size:15px;">${escapeHtml(topic.title)}</div>
-              <div class="hint-text">${escapeHtml(topic.description)}</div>
-            </div>
-          </div>
-          <button class="btn btn-outline btn-sm topic-train-btn">Тренировать (${qCount})</button>
-        </div>
-        <div class="study-card-body">
-          ${algoHtml}
-          ${tableHtml}
-          <div class="study-subhead">Полная теория и краевые случаи компилятора</div>
-          <ul>${pointsHtml}</ul>
-          ${guidesHtml}
-          ${topic.csDiff ? `<div class="cs-callout"><strong>Примечание:</strong> ${escapeHtml(topic.csDiff)}</div>` : ''}
-        </div>
-      `;
-
-      card.querySelector('.topic-train-btn').addEventListener('click', (e) => {
-        e.stopPropagation();
-        const tQuestions = DATA.questions.filter((q) => q.topic === topic.id);
-        startSession({
-          mode: 'training',
-          title: topic.shortTitle,
-          questions: shuffle(tQuestions)
-        });
-      });
-
-      container.appendChild(card);
-    });
-  }
-
-  function renderQuestionSearch(query) {
-    const resultsEl = document.getElementById('questionSearchResults');
-    const countEl = document.getElementById('questionSearchCount');
-    if (!resultsEl || !countEl) return;
-
-    const qNorm = normalizeText(query);
-    if (!qNorm) {
-      resultsEl.innerHTML = '';
-      countEl.textContent = '';
-      return;
-    }
-
-    const matches = DATA.questions.filter((q) => {
-      const hay = [
-        q.prompt,
-        q.code || '',
-        q.explanation || '',
-        q.sourceLabel || '',
-        Array.isArray(q.options) ? q.options.join(' ') : ''
-      ].join(' ').toLowerCase();
-      return hay.includes(qNorm);
-    });
-
-    countEl.textContent = `Найдено: ${matches.length}`;
-    resultsEl.innerHTML = '';
-
-    if (matches.length === 0) {
-      resultsEl.innerHTML = '<div class="empty-state">По вашему запросу ничего не найдено.</div>';
-      return;
-    }
-
-    matches.slice(0, 20).forEach((q) => {
-      const topic = getTopicById(q.topic);
-      const card = document.createElement('div');
-      card.className = 'review-card';
-      card.innerHTML = `
-        <div class="q-top-row">
-          <span class="pill">${escapeHtml(topic.shortTitle)}</span>
-          <span class="pill">${escapeHtml(q.sourceLabel)}</span>
-        </div>
-        <div style="font-weight:600;margin-bottom:8px;">${escapeHtml(q.prompt)}</div>
-        ${q.code ? `<pre class="code-block" style="border-radius:8px;margin-bottom:10px;"><code>${highlightJava(q.code)}</code></pre>` : ''}
-        <button type="button" class="btn btn-outline btn-sm spoiler-toggle-btn">Показать ответ</button>
-        <div class="spoiler-body" style="display:none;">
-          <div style="font-size:13.5px;margin-bottom:6px;color:var(--success);">
-            <strong>Правильный ответ:</strong> <code>${escapeHtml(formatCorrectText(q))}</code>
-          </div>
-          <div class="hint-text" style="color:var(--text);font-size:13.5px;">${escapeHtml(q.explanation)}</div>
-        </div>
-      `;
-      const btn = card.querySelector('.spoiler-toggle-btn');
-      const body = card.querySelector('.spoiler-body');
-      btn.addEventListener('click', () => {
-        const hidden = body.style.display === 'none';
-        body.style.display = hidden ? 'block' : 'none';
-        btn.textContent = hidden ? 'Скрыть ответ' : 'Показать ответ';
-      });
-      resultsEl.appendChild(card);
+  function bindSpoilerToggle(root, showLabel, hideLabel) {
+    const toggleBtn = root.querySelector('.spoiler-toggle-btn');
+    const spoilerBody = root.querySelector('.spoiler-body');
+    if (!toggleBtn || !spoilerBody) return;
+    toggleBtn.addEventListener('click', () => {
+      const hidden = spoilerBody.style.display === 'none';
+      spoilerBody.style.display = hidden ? 'block' : 'none';
+      toggleBtn.textContent = hidden ? hideLabel : showLabel;
     });
   }
 
@@ -1039,6 +989,7 @@
         saveState();
         renderHome();
         renderMistakesView();
+        if (theoryStudio) theoryStudio.renderTopicsStudyView();
       }
     });
 
@@ -1061,7 +1012,7 @@
     document.getElementById('startUnlearnedBtn').addEventListener('click', () => {
       const unlearned = DATA.questions.filter((q) => !state.solved[q.id] || !state.solved[q.id].correct);
       if (unlearned.length === 0) {
-        alert('Все вопросы уже освоены!');
+        alert('Все вопросы уже освоены.');
         return;
       }
       startSession({
@@ -1080,13 +1031,13 @@
           qs = DATA.questions.filter((q) =>
             q.source === 'test1' || q.source === 'test2' || q.source === 'test3' || q.source === 'moodle'
           );
-          title = 'Тесты курса (Тест 1–3 и Moodle)';
+          title = 'Тесты курса (Тест 1, 2, 3 и Moodle)';
         } else if (src === 'manual') {
           qs = DATA.questions.filter((q) => q.source === 'manual');
           title = 'Графика и методички (PDF)';
         } else {
           qs = DATA.questions.filter((q) => q.source === 'cs_adapted');
-          title = 'Адаптация экзамена C# → Java';
+          title = 'Экзаменационный банк задач';
         }
         startSession({
           mode: 'training',
@@ -1098,7 +1049,7 @@
 
     const openMistakesQuiz = () => {
       const mistakeQs = state.mistakes
-        .map((id) => DATA.questions.find((q) => q.id === id))
+        .map((id) => QUESTION_BY_ID.get(id))
         .filter(Boolean);
       if (mistakeQs.length === 0) {
         showView('mistakes');
@@ -1164,15 +1115,41 @@
       if (q.code) {
         copyToClipboard(q.code).then(() => {
           const btn = document.getElementById('copyCodeBtn');
-          btn.textContent = 'Скопировано!';
+          btn.textContent = 'Скопировано';
           setTimeout(() => { btn.textContent = 'Копировать'; }, 1200);
         }).catch(() => {});
       }
     });
 
-    document.getElementById('questionSearchInput').addEventListener('input', (e) => {
-      renderQuestionSearch(e.target.value);
+    // Delegated copy handler for theory, results, mistakes, and search code blocks
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('.copy-btn[data-copy-id]');
+      if (!btn) return;
+      const code = copyCodeRegistry.get(btn.dataset.copyId);
+      if (!code) return;
+      copyToClipboard(code).then(() => {
+        btn.textContent = 'Скопировано';
+        setTimeout(() => { btn.textContent = 'Копировать'; }, 1200);
+      }).catch(() => {});
     });
+
+    const searchInput = document.getElementById('questionSearchInput');
+    if (searchInput) {
+      searchInput.addEventListener('input', (e) => {
+        if (theoryStudio) theoryStudio.renderQuestionSearch(e.target.value);
+      });
+    }
+
+    const searchClearBtn = document.getElementById('searchClearBtn');
+    if (searchClearBtn) {
+      searchClearBtn.addEventListener('click', () => {
+        if (searchInput) {
+          searchInput.value = '';
+          searchInput.focus();
+        }
+        if (theoryStudio) theoryStudio.renderQuestionSearch('');
+      });
+    }
 
     document.addEventListener('keydown', (e) => {
       const quizView = document.getElementById('view-quiz');
@@ -1212,6 +1189,24 @@
   }
 
   // ---------- INIT ----------
+  if (typeof window.createTheoryStudio === 'function') {
+    theoryStudio = window.createTheoryStudio({
+      DATA,
+      QUESTION_BY_ID,
+      getState: () => state,
+      getTopicById,
+      getTopicStats,
+      hasTheorySections,
+      escapeHtml,
+      renderCodeBoxHtml,
+      formatCorrectText,
+      normalizeText,
+      shuffle,
+      bindSpoilerToggle,
+      startSession,
+      showView
+    });
+  }
   applyTheme();
   initEvents();
   renderHome();
