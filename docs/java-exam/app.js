@@ -122,16 +122,22 @@
       .replace(/"/g, '&quot;');
   }
 
+  const JAVA_TYPES = 'int|double|boolean|String|Integer|Exception|RuntimeException|ArithmeticException|NumberFormatException|NullPointerException|ClassCastException|ArrayIndexOutOfBoundsException|Object|Graphics|Graphics2D|Color|Canvas|Shape|Rectangle2D|Ellipse2D|Line2D|Arc2D|Path2D|Polygon|Point|Dimension|Rectangle|Timer|TimerTask|JFrame|JDialog|JPanel|JList|JTable|JSpinner|JRadioButton|JCheckBox|JMenuBar|JMenu|JMenuItem|JToolBar|JTextField|JButton|JOptionPane|ButtonGroup|DefaultListModel|DefaultTableModel|SpinnerNumberModel|AbstractAction|ActionEvent|ChangeEvent|ListSelectionEvent|FileDialog|ArrayList|List|WindowAdapter|WindowEvent';
+  const JAVA_TYPE_EXACT_RE = new RegExp(`^(?:${JAVA_TYPES})$`);
+  const JAVA_TOKEN_RE = new RegExp(
+    `(\\/\\/[^\\n]*|&quot;(?:\\\\.|[^&\\n])*?&quot;|@[A-Za-z_]\\w*|non-sealed|\\b(?:public|private|protected|class|interface|extends|implements|abstract|final|static|void|return|new|this|super|try|catch|finally|throw|throws|if|else|for|while|true|false|null|instanceof|sealed|permits)\\b|\\b(?:${JAVA_TYPES})\\b|\\b\\d+(?:\\.\\d+)?\\b)`,
+    'g'
+  );
+
   function highlightJava(code) {
     const escaped = escapeHtml(code);
-    const tokenRegex = /(\/\/[^\n]*|&quot;(?:\\.|[^&\n])*?&quot;|@[A-Za-z_]\w*|non-sealed|\b(?:public|private|protected|class|interface|extends|implements|abstract|final|static|void|return|new|this|super|try|catch|finally|throw|throws|if|else|for|while|true|false|null|instanceof|sealed|permits)\b|\b(?:int|double|boolean|String|Integer|Exception|RuntimeException|ArithmeticException|NumberFormatException|Object)\b|\b\d+(?:\.\d+)?\b)/g;
 
-    return escaped.replace(tokenRegex, (match) => {
+    return escaped.replace(JAVA_TOKEN_RE, (match) => {
       if (match.startsWith('//')) return `<span class="tok-com">${match}</span>`;
       if (match.startsWith('&quot;')) return `<span class="tok-str">${match}</span>`;
       if (match.startsWith('@')) return `<span class="tok-ann">${match}</span>`;
       if (/^\d/.test(match)) return `<span class="tok-num">${match}</span>`;
-      if (/^(int|double|boolean|String|Integer|Exception|RuntimeException|ArithmeticException|NumberFormatException|Object)$/.test(match)) {
+      if (JAVA_TYPE_EXACT_RE.test(match)) {
         return `<span class="tok-type">${match}</span>`;
       }
       return `<span class="tok-kw">${match}</span>`;
@@ -274,12 +280,20 @@
       unlearnedBtn.disabled = unlearnedCount === 0;
     }
 
-    // Update dynamic source counts on quick mode buttons
-    const testsCount = DATA.questions.filter((q) => q.source !== 'cs_adapted').length;
+    // Update dynamic source counts on quick mode buttons and hero button
+    const allBtn = document.getElementById('startAllTrainingBtn');
+    if (allBtn) allBtn.textContent = `Все темы (${total})`;
+
+    const testsCount = DATA.questions.filter((q) =>
+      q.source === 'test1' || q.source === 'test2' || q.source === 'test3' || q.source === 'moodle'
+    ).length;
+    const manualCount = DATA.questions.filter((q) => q.source === 'manual').length;
     const csCount = DATA.questions.filter((q) => q.source === 'cs_adapted').length;
     const testsBtn = document.querySelector('[data-start-source="tests"]');
+    const manualBtn = document.querySelector('[data-start-source="manual"]');
     const csBtn = document.querySelector('[data-start-source="cs_adapted"]');
     if (testsBtn) testsBtn.textContent = `Начать (${testsCount} вопр.)`;
+    if (manualBtn) manualBtn.textContent = `Начать (${manualCount} вопр.)`;
     if (csBtn) csBtn.textContent = `Начать (${csCount} вопр.)`;
 
     const grid = document.getElementById('homeTopicsGrid');
@@ -344,17 +358,17 @@
 
   // ---------- SESSION ENGINE ----------
   function buildExamQuestions() {
-    // Ensure all 7 topics are represented proportionally in the 30-question exam
+    // Ensure all 11 topics are represented proportionally in the 30-question exam
     const selected = [];
     const byTopic = {};
     DATA.topics.forEach((t) => {
       byTopic[t.id] = shuffle(DATA.questions.filter((q) => q.topic === t.id));
     });
 
-    // Take at least 3 from each topic (21 questions)
+    // Take at least 2 from each topic (22 questions)
     DATA.topics.forEach((t) => {
       const pool = byTopic[t.id];
-      const take = Math.min(3, pool.length);
+      const take = Math.min(2, pool.length);
       for (let i = 0; i < take; i++) {
         selected.push(pool.shift());
       }
@@ -1060,12 +1074,23 @@
     document.querySelectorAll('[data-start-source]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const src = btn.dataset.startSource;
-        const qs = src === 'tests'
-          ? DATA.questions.filter((q) => q.source !== 'cs_adapted')
-          : DATA.questions.filter((q) => q.source === 'cs_adapted');
+        let qs = [];
+        let title = '';
+        if (src === 'tests') {
+          qs = DATA.questions.filter((q) =>
+            q.source === 'test1' || q.source === 'test2' || q.source === 'test3' || q.source === 'moodle'
+          );
+          title = 'Тесты курса (Тест 1–3 и Moodle)';
+        } else if (src === 'manual') {
+          qs = DATA.questions.filter((q) => q.source === 'manual');
+          title = 'Графика и методички (PDF)';
+        } else {
+          qs = DATA.questions.filter((q) => q.source === 'cs_adapted');
+          title = 'Адаптация экзамена C# → Java';
+        }
         startSession({
           mode: 'training',
-          title: src === 'tests' ? 'Тесты курса (Тест 1–3)' : 'Адаптация экзамена C# → Java',
+          title,
           questions: shuffle(qs)
         });
       });
