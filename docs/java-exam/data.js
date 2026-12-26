@@ -149,8 +149,8 @@ window.TUTOR_DATA = {
               "text": "Открывает доступ самому классу, всем классам того же пакета И всем классам-потомкам — даже если потомки находятся в другом пакете."
             },
             {
-              "label": "public и внешние классы",
-              "text": "public открывает доступ из любого места программы. У внешнего (top-level) класса допустимы только два варианта: public или без модификатора (private и protected запрещены)."
+              "label": "public и правило .java-файла",
+              "text": "public открывает доступ из любого места программы. У внешнего класса допустимы только public или без модификатора (private/protected запрещены). В одном .java-файле может быть не более одного public-класса, и имя файла обязано совпадать с его именем; классов без public может быть сколько угодно."
             }
           ],
           "codeExample": {
@@ -1379,6 +1379,10 @@ window.TUTOR_DATA = {
             {
               "label": "Вызов конкретной default-версии",
               "text": "Внутри переопределённого метода класса можно обратиться к default-реализации нужного интерфейса конструкцией ИмяИнтерфейса.super.метод()."
+            },
+            {
+              "label": "Проверка интерфейса через instanceof и приведение",
+              "text": "В массиве базовых объектов (например, Figure[] mas) можно проверить, реализует ли конкретный объект интерфейс, через if (mas[i] instanceof I2D), а затем безопасно привести его: ((I2D) mas[i]).Perimeter()."
             }
           ],
           "codeExample": {
@@ -1451,7 +1455,7 @@ window.TUTOR_DATA = {
           "concepts": [
             {
               "label": "Корень Throwable",
-              "text": "Предоставляет всем исключениям базовые методы: getMessage() (текст сообщения об ошибке) и getStackTrace() (трассировка стека вызовов)."
+              "text": "Предоставляет всем исключениям базовые методы: getMessage() (строка подробного сообщения об ошибке) и getStackTrace() (массив StackTraceElement[] с трассировкой стека вызовов)."
             },
             {
               "label": "Ветка Error (непроверяемые)",
@@ -1459,11 +1463,11 @@ window.TUTOR_DATA = {
             },
             {
               "label": "Проверяемые исключения (checked)",
-              "text": "Наследники Exception, НЕ входящие в RuntimeException (например, IOException, FileNotFoundException, TimeoutException и сам Exception). Компилятор обязывает их обработать (try...catch) или объявить в throws."
+              "text": "Наследники Exception, НЕ входящие в RuntimeException: IOException, EOFException, FileNotFoundException, FileSystemException, FileAlreadyExistsException, PrintException, TimeoutException и сам Exception. Компилятор обязывает их обработать (try...catch) или объявить в throws."
             },
             {
               "label": "Непроверяемые исключения (unchecked)",
-              "text": "Наследники RuntimeException (ArithmeticException, NumberFormatException, NullPointerException, ClassCastException, IndexOutOfBoundsException, IllegalArgumentException). Компилятор не требует обязательного catch, но они прерывают работу при сбое."
+              "text": "Наследники RuntimeException: ArithmeticException, ClassCastException, DateTimeException, IndexOutOfBoundsException, NullPointerException, IllegalArgumentException, NumberFormatException. Компилятор не требует обязательного catch, но они прерывают работу при сбое."
             }
           ],
           "codeExample": {
