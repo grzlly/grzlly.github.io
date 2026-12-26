@@ -6,33 +6,33 @@
    ========================================================================== */
 
 :root {
-  --bg: #0b0f17;
-  --bg-elevated: #101622;
-  --bg-surface: #131a27;
-  --bg-subtle: #192233;
-  --bg-code: #080b11;
-  --bg-code-bar: #0e131e;
-  --border: #222d40;
-  --border-strong: #354560;
-  --text: #ecf1f8;
-  --text-muted: #97a5bd;
-  --accent: #5b9bff;
-  --accent-hover: #7eb2ff;
-  --accent-soft: rgba(91, 155, 255, 0.12);
-  --accent-border: rgba(91, 155, 255, 0.34);
-  --primary: #ecf1f8;
-  --primary-text: #0b0f17;
-  --primary-hover: #d6e1f2;
-  --primary-soft: rgba(236, 241, 248, 0.07);
-  --success: #34c782;
-  --success-soft: rgba(52, 199, 130, 0.12);
-  --success-border: rgba(52, 199, 130, 0.38);
-  --danger: #f56868;
-  --danger-soft: rgba(245, 104, 104, 0.12);
-  --danger-border: rgba(245, 104, 104, 0.38);
-  --warn: #f0b441;
-  --warn-soft: rgba(240, 180, 65, 0.1);
-  --warn-border: rgba(240, 180, 65, 0.36);
+  --bg: #181a1f;
+  --bg-elevated: #20232a;
+  --bg-surface: #262a33;
+  --bg-subtle: #313642;
+  --bg-code: #14161b;
+  --bg-code-bar: #1d2027;
+  --border: #3a404e;
+  --border-strong: #50586b;
+  --text: #e4e7ee;
+  --text-muted: #9fa7b7;
+  --accent: #639cf8;
+  --accent-hover: #7cb0ff;
+  --accent-soft: rgba(99, 156, 248, 0.14);
+  --accent-border: rgba(99, 156, 248, 0.4);
+  --primary: #e4e7ee;
+  --primary-text: #181a1f;
+  --primary-hover: #d1d6e0;
+  --primary-soft: rgba(228, 231, 238, 0.08);
+  --success: #45c486;
+  --success-soft: rgba(69, 196, 134, 0.13);
+  --success-border: rgba(69, 196, 134, 0.4);
+  --danger: #eb6f6f;
+  --danger-soft: rgba(235, 111, 111, 0.13);
+  --danger-border: rgba(235, 111, 111, 0.4);
+  --warn: #e5b352;
+  --warn-soft: rgba(229, 179, 82, 0.12);
+  --warn-border: rgba(229, 179, 82, 0.38);
 
   --radius-sm: 5px;
   --radius: 8px;
@@ -311,14 +311,14 @@ code {
 }
 
 .btn-outline {
-  background: transparent;
+  background: var(--bg-surface);
   border-color: var(--border);
   color: var(--text);
 }
 
 .btn-outline:hover:not(:disabled) {
   border-color: var(--border-strong);
-  background: var(--primary-soft);
+  background: var(--bg-subtle);
 }
 
 .btn-ghost {
